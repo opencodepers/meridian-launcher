@@ -2,7 +2,7 @@
 
 A native Windows desktop launcher for the three opencode apps: **Stream**, **Grove** and **OpenEmber**. It downloads the latest release of each app from GitHub, installs or updates it, opens it, and removes it again. The interface follows the **Meridian** design system: flat surfaces, 1px hairlines, sharp square markers, mechanical detent buttons, Inter and JetBrains Mono, dark by default with a light theme in the top bar.
 
-![opencode Launcher, grid view in dark mode](docs/screenshots/grid-dark-1440x900.png)
+Screenshots are not in the repository yet. The section below lists the shots that the screenshot example writes.
 
 ## What it does
 
@@ -69,8 +69,6 @@ Meridian is applied in `src/theme.rs`, `src/motion.rs` and `src/ui/`:
 
 ## Windows build
 
-![opencode Launcher grid view](docs/screenshots/grid-dark-1440x900.png)
-
 Install Rust 1.95 or newer with the MSVC toolchain. Then clone the repository and run it:
 
 ```powershell
@@ -96,10 +94,10 @@ Screenshots are written to `docs/screenshots/` by the headless `egui_kittest` ex
 
 | View  | Dark | Light |
 | ----- | ---- | ----- |
-| Grid 1440x900 | [grid-dark-1440x900.png](docs/screenshots/grid-dark-1440x900.png) | [grid-light-1440x900.png](docs/screenshots/grid-light-1440x900.png) |
-| Grid 1920x1080 | [grid-dark-1920x1080.png](docs/screenshots/grid-dark-1920x1080.png) | [grid-light-1920x1080.png](docs/screenshots/grid-light-1920x1080.png) |
-| Table 1440x900 | [table-dark-1440x900.png](docs/screenshots/table-dark-1440x900.png) | [table-light-1440x900.png](docs/screenshots/table-light-1440x900.png) |
-| Table 1920x1080 | [table-dark-1920x1080.png](docs/screenshots/table-dark-1920x1080.png) | [table-light-1920x1080.png](docs/screenshots/table-light-1920x1080.png) |
+| Grid 1440x900 | grid-dark-1440x900.png | grid-light-1440x900.png |
+| Grid 1920x1080 | grid-dark-1920x1080.png | grid-light-1920x1080.png |
+| Table 1440x900 | table-dark-1440x900.png | table-light-1440x900.png |
+| Table 1920x1080 | table-dark-1920x1080.png | table-light-1920x1080.png |
 
 Extra shots in the same folder cover the default 1100x720 window, the 860x600 minimum in grid (before and after scrolling with the custom scrollbar) and table view, downloading and error states, the remove confirmation, the About dialog, a custom tooltip and the offline notice.
 
