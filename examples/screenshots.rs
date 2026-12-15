@@ -1,0 +1,228 @@
+//! Offscreen egui renders for the README and layout checks.
+//!
+//! Run with:
+//!   cargo run --example screenshots
+//!
+//! Uses egui_kittest's headless wgpu renderer. No window or display is needed.
+
+use std::path::{Path, PathBuf};
+
+use eframe::egui;
+use egui_kittest::Harness;
+use opencode_launcher::catalog::AppId;
+use opencode_launcher::theme::ThemeMode;
+use opencode_launcher::ui::widgets::ViewMode;
+use opencode_launcher::LauncherApp;
+
+fn render(app: LauncherApp, size: (f32, f32), path: &Path) -> Result<(), String> {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(size.0, size.1))
+        .with_pixels_per_point(1.0)
+        .wgpu()
+        .build_eframe(|_cc| app);
+    harness.run();
+    let image = harness
+        .render()
+        .map_err(|err| format!("render failed: {err}"))?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
+    }
+    image
+        .save(path)
+        .map_err(|err| format!("could not save {}: {err}", path.display()))?;
+    println!(
+        "wrote {} ({}x{})",
+        path.display(),
+        image.width(),
+        image.height()
+    );
+    Ok(())
+}
+
+/// Render after moving the pointer over the library and scrolling down with
+/// the mouse wheel. Used to check that the minimum window size scrolls.
+fn render_scrolled(
+    app: LauncherApp,
+    size: (f32, f32),
+    scroll_y: f32,
+    path: &Path,
+) -> Result<(), String> {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(size.0, size.1))
+        .with_pixels_per_point(1.0)
+        .wgpu()
+        .build_eframe(|_cc| app);
+    harness.run();
+    harness.event(egui::Event::PointerMoved(egui::pos2(
+        size.0 / 2.0,
+        size.1 / 2.0,
+    )));
+    harness.run();
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, scroll_y),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    for _ in 0..4 {
+        harness.run();
+    }
+    let image = harness
+        .render()
+        .map_err(|err| format!("render failed: {err}"))?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
+    }
+    image
+        .save(path)
+        .map_err(|err| format!("could not save {}: {err}", path.display()))?;
+    println!(
+        "wrote {} ({}x{})",
+        path.display(),
+        image.width(),
+        image.height()
+    );
+    Ok(())
+}
+
+/// Render with the pointer resting on a control long enough for the custom
+/// tooltip to appear. Used to check the tooltip panel and its placement.
+fn render_hover(
+    app: LauncherApp,
+    size: (f32, f32),
+    pointer: (f32, f32),
+    path: &Path,
+) -> Result<(), String> {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(size.0, size.1))
+        .with_pixels_per_point(1.0)
+        .wgpu()
+        .build_eframe(|_cc| app);
+    harness.run();
+    harness.event(egui::Event::PointerMoved(egui::pos2(pointer.0, pointer.1)));
+    harness.run();
+    let image = harness
+        .render()
+        .map_err(|err| format!("render failed: {err}"))?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
+    }
+    image
+        .save(path)
+        .map_err(|err| format!("could not save {}: {err}", path.display()))?;
+    println!(
+        "wrote {} ({}x{})",
+        path.display(),
+        image.width(),
+        image.height()
+    );
+    Ok(())
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let out = PathBuf::from("docs/screenshots");
+
+    let sizes = [
+        ("1440x900", (1440.0_f32, 900.0_f32)),
+        ("1920x1080", (1920.0_f32, 1080.0_f32)),
+    ];
+    let themes = [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)];
+    let views = [("grid", ViewMode::Grid), ("table", ViewMode::Table)];
+
+    // Required set: grid + table, dark + light, at 1440x900 and 1920x1080.
+    for (theme_name, theme_mode) in themes {
+        for (view_name, view_mode) in views {
+            for (size_name, size) in sizes {
+                let app = LauncherApp::demo(theme_mode, view_mode);
+                let path = out.join(format!("{view_name}-{theme_name}-{size_name}.png"));
+                render(app, size, &path)?;
+            }
+        }
+    }
+
+    // Extra layout checks: default window size, narrow minimum size, active
+    // download + error states, and the remove confirmation.
+    render(
+        LauncherApp::demo(ThemeMode::Dark, ViewMode::Grid),
+        (1100.0, 720.0),
+        &out.join("grid-dark-1100x720.png"),
+    )?;
+    render(
+        LauncherApp::demo(ThemeMode::Dark, ViewMode::Table),
+        (1100.0, 720.0),
+        &out.join("table-dark-1100x720.png"),
+    )?;
+    render(
+        LauncherApp::demo(ThemeMode::Light, ViewMode::Grid),
+        (860.0, 600.0),
+        &out.join("grid-light-860x600.png"),
+    )?;
+    render_scrolled(
+        LauncherApp::demo(ThemeMode::Light, ViewMode::Grid),
+        (860.0, 600.0),
+        -360.0,
+        &out.join("grid-light-860x600-scrolled.png"),
+    )?;
+    render(
+        LauncherApp::demo(ThemeMode::Light, ViewMode::Table),
+        (860.0, 600.0),
+        &out.join("table-light-860x600.png"),
+    )?;
+
+    let mut active = LauncherApp::demo(ThemeMode::Dark, ViewMode::Grid);
+    active.demo_set_downloading(AppId::Stream, 0.42);
+    active.demo_set_error(AppId::Grove, "Checksum failed. Download deleted.");
+    render(
+        active,
+        (1440.0, 900.0),
+        &out.join("states-grid-dark-1440x900.png"),
+    )?;
+
+    let mut active_table = LauncherApp::demo(ThemeMode::Dark, ViewMode::Table);
+    active_table.demo_set_downloading(AppId::Stream, 0.42);
+    active_table.demo_set_error(AppId::Grove, "Checksum failed. Download deleted.");
+    render(
+        active_table,
+        (1440.0, 900.0),
+        &out.join("states-table-dark-1440x900.png"),
+    )?;
+
+    let mut modal = LauncherApp::demo(ThemeMode::Light, ViewMode::Grid);
+    modal.demo_set_pending_remove(Some(AppId::Stream));
+    render(
+        modal,
+        (1440.0, 900.0),
+        &out.join("remove-modal-light-1440x900.png"),
+    )?;
+
+    let mut about = LauncherApp::demo(ThemeMode::Light, ViewMode::Grid);
+    about.demo_set_about_open(true);
+    render(
+        about,
+        (1440.0, 900.0),
+        &out.join("about-light-1440x900.png"),
+    )?;
+
+    render_hover(
+        LauncherApp::demo(ThemeMode::Dark, ViewMode::Grid),
+        (1440.0, 900.0),
+        (1249.0, 28.0),
+        &out.join("tooltip-dark-1440x900.png"),
+    )?;
+
+    let mut offline = LauncherApp::demo(ThemeMode::Dark, ViewMode::Grid);
+    offline.demo_set_refresh_notice(Some(
+        "Could not reach GitHub. Check your internet connection. Showing saved releases where available.",
+    ));
+    render(
+        offline,
+        (1440.0, 900.0),
+        &out.join("offline-notice-dark-1440x900.png"),
+    )?;
+
+    Ok(())
+}
