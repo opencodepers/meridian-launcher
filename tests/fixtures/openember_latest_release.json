@@ -1,0 +1,16 @@
+{
+  "tag_name": "v0.21.0",
+  "html_url": "https://github.com/opencodepers/openember/releases/tag/v0.21.0",
+  "assets": [
+    {
+      "name": "openember-v0.21.0-windows-x86_64.zip",
+      "browser_download_url": "https://github.com/opencodepers/openember/releases/download/v0.21.0/openember-v0.21.0-windows-x86_64.zip",
+      "size": 8586106
+    },
+    {
+      "name": "openember-v0.21.0-windows-x86_64.zip.sha256",
+      "browser_download_url": "https://github.com/opencodepers/openember/releases/download/v0.21.0/openember-v0.21.0-windows-x86_64.zip.sha256",
+      "size": 104
+    }
+  ]
+}

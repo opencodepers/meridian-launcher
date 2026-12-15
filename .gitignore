@@ -1,0 +1,12 @@
+/target
+**/*.rs.bk
+*.part
+.DS_Store
+
+# Keep the README screenshots and the bundled fonts in the repository.
+!docs/
+!docs/screenshots/
+!docs/screenshots/**
+!assets/
+!assets/fonts/
+!assets/fonts/**

@@ -1,0 +1,28 @@
+[package]
+name = "opencode-launcher"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+description = "opencode Launcher: download, update and open Stream, Grove and OpenEmber"
+license = "MIT"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "default_fonts", "wayland", "wgpu", "x11"] }
+semver = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+ureq = { version = "2.12.1", default-features = false, features = ["tls", "gzip"] }
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+egui_kittest = { version = "0.38.1", features = ["wgpu", "eframe"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+tempfile = "3"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 1
