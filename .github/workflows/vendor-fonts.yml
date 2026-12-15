@@ -1,0 +1,38 @@
+name: Vendor bundled assets
+
+# The app embeds Inter and JetBrains Mono at compile time. They are about 1.8 MB
+# of binaries, so they are downloaded once by this workflow and committed,
+# which keeps every later build and clone self-contained.
+
+on:
+  push:
+    paths:
+      - ".github/workflows/vendor-fonts.yml"
+      - "tools/fetch_fonts.py"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  vendor:
+    name: Commit fonts and Cargo.lock
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Fetch bundled fonts
+        run: python3 tools/fetch_fonts.py
+      - name: Generate Cargo.lock
+        run: cargo generate-lockfile
+      - name: Commit if anything changed
+        run: |
+          git config user.name "opencode bot"
+          git config user.email "opencode-bot@users.noreply.github.com"
+          git add assets/fonts Cargo.lock
+          if git diff --cached --quiet; then
+            echo "nothing to commit"
+            exit 0
+          fi
+          git commit -m "Vendor Inter and JetBrains Mono fonts, add Cargo.lock"
+          git push
