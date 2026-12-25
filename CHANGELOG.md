@@ -2,7 +2,7 @@
 
 All notable changes to opp Launcher are recorded here.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-25
 
 ### Added
 
