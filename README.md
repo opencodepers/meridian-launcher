@@ -1,8 +1,8 @@
-# opencode Launcher
+# opp Launcher
 
 A native Windows desktop launcher for the three opencode apps: **Stream**, **Grove** and **OpenEmber**. It downloads the latest release of each app from GitHub, installs or updates it, opens it, and removes it again. The interface follows the **Meridian** design system: flat surfaces, 1px hairlines, sharp square markers, mechanical detent buttons, Inter and JetBrains Mono, dark by default with a light theme in the top bar.
 
-Screenshots are not in the repository yet. The section below lists the shots that the screenshot example writes.
+Screenshots are in `docs/shots/` and `docs/screenshots/`. The sections below list them.
 
 ## What it does
 
@@ -15,8 +15,10 @@ Screenshots are not in the repository yet. The section below lists the shots tha
 - **States**: not installed -> **Install**; up to date -> **Open** and a quiet **Remove**; update available -> **Update**, **Open**, **Remove**; downloading -> percent, progress bar and **Cancel**; error -> a one-line message in red. A failed write reports an error instead of a fake success.
 - **Checksum failure** deletes the partial download and reports `Checksum failed. Download deleted.`
 - **Running-app guard**: a new version is never swapped in while the app's exe is running; the launcher says `Close Stream first` (or Grove / OpenEmber).
+- **Update all** in the top bar updates every app that has an update, one after another, never two downloads at once. An app whose exe is running is skipped with the same `Close Stream first` message and the run carries on with the others. Each affected card shows its own percent, the top bar button becomes **Cancel all**, and the run stops after the current download when cancelled. At the end the status bar reports how many apps were updated and how many were skipped. The button is disabled when no app has an update.
+- **Launcher self-update**: the launcher checks `https://api.github.com/repos/opencodepers/meridian-launcher/releases/latest` quietly at start (at most once a day) and again on **About**. When a newer release exists, **About** shows it with an **Update launcher** button. It downloads the release zip, checks the SHA-256 against the `SHA256SUMS` asset when present (a failure deletes the download and shows `Checksum failed. Download deleted.`), writes the new exe to a waiting file beside the current exe, and swaps it in on the next start after the old process exits. The running exe is never replaced. A folder that cannot be written is reported in one line.
 - **Remove** asks for confirmation once, shows the folder, and deletes only that app's folder.
-- **About** in the top bar opens a custom dialog with the launcher name, version, data folder and design system.
+- **About** in the top bar opens a custom dialog with the launcher name, version, data folder and design system, plus any launcher update.
 - **Bottom status bar** in small mono type: app count, installed count, updates available, last check time and launcher version.
 
 ## Install layout
@@ -32,8 +34,11 @@ Windows uses `%LOCALAPPDATA%\opencode`. If that folder cannot be created or writ
   launcher.json      install paths, versions and install times
   cache\
     catalog.json     last GitHub answer and last check time
+    launcher-release.json  last opp Launcher release answer (daily check)
     downloads\       temporary .part downloads (removed when the job ends)
 ```
+
+A staged launcher update is written to `opencode-launcher.new.exe` beside the current exe and swapped in on the next start. The current exe is never replaced while it runs.
 
 `launcher.json` is small and human-readable:
 
@@ -77,7 +82,7 @@ cd meridian-launcher
 cargo run --release
 ```
 
-The release binary is `target\release\opencode-launcher.exe`. The window opens at 1100x720 and resizes down to 860x600. The app builds with `eframe`/`egui` 0.38 on `wgpu`; there is no web view.
+The release binary is `target\release\opencode-launcher.exe` and the window title is `opp Launcher`. The window opens at 1100x720 and resizes down to 860x600. The app builds with `eframe`/`egui` 0.38 on `wgpu`; there is no web view.
 
 ## Tests and screenshots
 
@@ -88,9 +93,17 @@ cargo clippy --all-targets
 cargo run --example screenshots   # needs a Vulkan-capable GPU or software driver
 ```
 
-The tests use recorded GitHub release JSON in `tests/fixtures/`: picking the right asset for all three apps (including future version names and non-Windows lookalikes), checksum parsing, version comparison with and without a leading `v`, install/update state logic, cache round-trip, manifest round-trip, safe folder removal, zip staging, theme tokens, and the motion curves.
+The tests use recorded GitHub release JSON in `tests/fixtures/`: picking the right asset for all three apps (including future version names and non-Windows lookalikes), checksum parsing, version comparison with and without a leading `v`, install/update state logic, cache round-trip, manifest round-trip, safe folder removal, zip staging, theme tokens, and the motion curves. `tests/update_all.rs` drives Update all with a fake catalog and a fake downloader (two updates, a running-app skip, a cancel midway). `tests/self_update.rs` covers the launcher self-update with no usable release, a newer release, a bad checksum and a folder that cannot be written.
 
-Screenshots are written to `docs/screenshots/` by the headless `egui_kittest` example:
+Update all and launcher self-update shots are in `docs/shots/` at 1440x900 and 1280x800:
+
+| View | Dark | Light |
+| ---- | ---- | ----- |
+| Update all running (Cancel all visible) | [1440x900](docs/shots/update-all-running-dark-1440x900.png), [1280x800](docs/shots/update-all-running-dark-1280x800.png) | [1440x900](docs/shots/update-all-running-light-1440x900.png), [1280x800](docs/shots/update-all-running-light-1280x800.png) |
+| Status after Update all | [1440x900](docs/shots/update-all-done-dark-1440x900.png), [1280x800](docs/shots/update-all-done-dark-1280x800.png) | — |
+| About with a launcher update | [1440x900](docs/shots/about-update-dark-1440x900.png), [1280x800](docs/shots/about-update-dark-1280x800.png) | — |
+
+Grid and table shots are written to `docs/screenshots/` by the headless `egui_kittest` example:
 
 | View  | Dark | Light |
 | ----- | ---- | ----- |

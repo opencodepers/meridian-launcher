@@ -224,5 +224,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &out.join("offline-notice-dark-1440x900.png"),
     )?;
 
+    // Update all and launcher self-update shots in docs/shots/.
+    let shots = PathBuf::from("docs/shots");
+    let shot_sizes = [
+        ("1440x900", (1440.0_f32, 900.0_f32)),
+        ("1280x800", (1280.0_f32, 800.0_f32)),
+    ];
+    for (size_name, size) in shot_sizes {
+        let mut running = LauncherApp::demo(ThemeMode::Dark, ViewMode::Grid);
+        running.demo_set_update_all_running(AppId::Stream, 0.42, &[AppId::OpenEmber]);
+        render(
+            running,
+            size,
+            &shots.join(format!("update-all-running-dark-{size_name}.png")),
+        )?;
+
+        let mut done = LauncherApp::demo(ThemeMode::Dark, ViewMode::Grid);
+        done.demo_set_update_all_finished();
+        render(
+            done,
+            size,
+            &shots.join(format!("update-all-done-dark-{size_name}.png")),
+        )?;
+
+        let mut about_update = LauncherApp::demo(ThemeMode::Dark, ViewMode::Grid);
+        about_update.demo_set_launcher_update("v0.2.0");
+        about_update.demo_set_about_open(true);
+        render(
+            about_update,
+            size,
+            &shots.join(format!("about-update-dark-{size_name}.png")),
+        )?;
+
+        let mut running_light = LauncherApp::demo(ThemeMode::Light, ViewMode::Grid);
+        running_light.demo_set_update_all_running(AppId::Stream, 0.42, &[AppId::OpenEmber]);
+        render(
+            running_light,
+            size,
+            &shots.join(format!("update-all-running-light-{size_name}.png")),
+        )?;
+    }
+
     Ok(())
 }

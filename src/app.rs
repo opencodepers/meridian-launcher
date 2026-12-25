@@ -14,9 +14,11 @@ use crate::install::{
     self, AppPaths, InstallError, InstallRecord, JobProgress, JobStage, Manifest,
 };
 use crate::net;
+use crate::self_update::{self, LauncherReleaseCache, LauncherUpdate, SelfUpdateError};
 use crate::state::{self, CatalogSummary, InstallState};
 use crate::theme::{Theme, ThemeMode, AMBER, DANGER, SUCCESS};
 use crate::ui::widgets::ViewMode;
+use crate::update_all::{UpdateAllReport, UpdateAllRun};
 use crate::util;
 use crate::version::Version;
 
@@ -91,6 +93,32 @@ pub struct JobView {
     pub cancelling: bool,
 }
 
+#[derive(Clone, Debug)]
+struct LauncherJob {
+    downloaded: u64,
+    total: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct LauncherJobView {
+    pub downloaded: u64,
+    pub total: u64,
+}
+
+impl LauncherJobView {
+    pub fn fraction(&self) -> f32 {
+        if self.total == 0 {
+            0.0
+        } else {
+            (self.downloaded as f64 / self.total as f64).clamp(0.0, 1.0) as f32
+        }
+    }
+
+    pub fn percent(&self) -> u32 {
+        (self.fraction() * 100.0).round() as u32
+    }
+}
+
 enum WorkerEvent {
     RefreshDone {
         results: Vec<(AppId, Result<Value, String>)>,
@@ -106,6 +134,17 @@ enum WorkerEvent {
         job_id: u64,
         result: Result<InstallRecord, InstallError>,
     },
+    LauncherCheckDone {
+        result: Result<Value, String>,
+        checked_at: DateTime<Utc>,
+    },
+    LauncherProgress {
+        downloaded: u64,
+        total: u64,
+    },
+    LauncherFinished {
+        result: Result<PathBuf, SelfUpdateError>,
+    },
 }
 
 /// Everything the UI can ask the app to do. The UI only collects these and
@@ -119,6 +158,11 @@ pub enum UiAction {
     InstallOrUpdate(AppId),
     Open(AppId),
     CancelJob(AppId),
+    /// Update every app that has an update, one after another.
+    UpdateAll,
+    /// Stop the Update all run after the current download.
+    CancelAll,
+    InstallLauncherUpdate,
     AskRemove(AppId),
     CloseModal,
     ConfirmRemove,
@@ -245,6 +289,14 @@ pub struct LauncherApp {
     pub(crate) fatal_error: Option<String>,
     jobs: BTreeMap<AppId, Job>,
     card_errors: BTreeMap<AppId, String>,
+    pub(crate) update_all: Option<UpdateAllRun>,
+    pub(crate) update_all_report: Option<UpdateAllReport>,
+    pub(crate) launcher_update: Option<LauncherUpdate>,
+    launcher_job: Option<LauncherJob>,
+    pub(crate) launcher_notice: Option<String>,
+    pub(crate) launcher_staged: bool,
+    launcher_check_in_flight: bool,
+    launcher_cache: Option<LauncherReleaseCache>,
     pub(crate) pending_remove: Option<AppId>,
     pub(crate) about_open: bool,
     pub(crate) view: ViewMode,
@@ -277,6 +329,14 @@ impl LauncherApp {
             fatal_error: None,
             jobs: BTreeMap::new(),
             card_errors: BTreeMap::new(),
+            update_all: None,
+            update_all_report: None,
+            launcher_update: None,
+            launcher_job: None,
+            launcher_notice: None,
+            launcher_staged: false,
+            launcher_check_in_flight: false,
+            launcher_cache: None,
             pending_remove: None,
             about_open: false,
             view: ViewMode::Grid,
@@ -310,7 +370,18 @@ impl LauncherApp {
                         ));
                     }
                 }
+                app.launcher_cache =
+                    LauncherReleaseCache::load(&paths.cache_dir.join("launcher-release.json"));
+                if let Some(cache) = &app.launcher_cache {
+                    if cache.is_fresh(Utc::now()) {
+                        let raw = cache.raw.clone();
+                        app.apply_launcher_raw(&raw);
+                    }
+                }
                 app.refresh_now();
+                if self_update::should_check_at_start(app.launcher_cache.as_ref(), Utc::now()) {
+                    app.start_launcher_check();
+                }
             }
             Err(err) => {
                 app.fatal_error = Some(err);
@@ -384,6 +455,14 @@ impl LauncherApp {
             fatal_error: None,
             jobs: BTreeMap::new(),
             card_errors: BTreeMap::new(),
+            update_all: None,
+            update_all_report: None,
+            launcher_update: None,
+            launcher_job: None,
+            launcher_notice: None,
+            launcher_staged: false,
+            launcher_check_in_flight: false,
+            launcher_cache: None,
             pending_remove: None,
             about_open: false,
             view,
@@ -396,6 +475,75 @@ impl LauncherApp {
             demo_now: Some(demo_now),
             demo: true,
         }
+    }
+
+    /// Screenshot helper: show Update all in flight with one app downloading
+    /// and the next app waiting in the queue.
+    pub fn demo_set_update_all_running(&mut self, active: AppId, fraction: f32, queued: &[AppId]) {
+        // Give OpenEmber an older installed version so it has an update too.
+        if let Some(mut record) = self.manifest.get(AppId::OpenEmber).cloned() {
+            record.version = "0.20.0".to_string();
+            self.manifest.set(AppId::OpenEmber, record);
+        }
+        self.demo_set_downloading(active, fraction);
+        let apps = std::iter::once(active).chain(queued.iter().copied());
+        let (mut run, _) = UpdateAllRun::plan(apps, |_| false);
+        let _ = run.take_next();
+        self.update_all = Some(run);
+        self.update_all_report = None;
+    }
+
+    /// Screenshot helper: final state after an Update all run where two apps
+    /// were updated and Grove was skipped because it was running.
+    pub fn demo_set_update_all_finished(&mut self) {
+        if let Some(mut record) = self.manifest.get(AppId::Stream).cloned() {
+            record.version = "0.2.0".to_string();
+            self.manifest.set(AppId::Stream, record);
+        }
+        if let Some(mut record) = self.manifest.get(AppId::OpenEmber).cloned() {
+            record.version = "0.21.0".to_string();
+            self.manifest.set(AppId::OpenEmber, record);
+        }
+        if let Some(paths) = self.paths.clone() {
+            self.manifest.set(
+                AppId::Grove,
+                InstallRecord {
+                    version: "0.1.0".to_string(),
+                    path: paths.app_dir(AppId::Grove),
+                    exe: "grove.exe".to_string(),
+                    installed_at: "2026-12-12T10:00:00Z".to_string(),
+                },
+            );
+        }
+        self.jobs.clear();
+        self.update_all = None;
+        self.update_all_report = Some(UpdateAllReport {
+            updated: 2,
+            skipped: 1,
+            failed: 0,
+            cancelled: false,
+        });
+        self.card_errors
+            .insert(AppId::Grove, "Close Grove first".to_string());
+    }
+
+    /// Screenshot helper: About shows a newer launcher release.
+    pub fn demo_set_launcher_update(&mut self, version: &str) {
+        let version = Version::parse_loose(version).expect("demo launcher version is semver");
+        self.launcher_update = Some(LauncherUpdate {
+            tag: version.tag(),
+            version: version.clone(),
+            html_url: "https://github.com/opencodepers/meridian-launcher/releases".to_string(),
+            download: crate::catalog::AssetChoice {
+                name: format!("opencode-launcher-{}-windows-x64.zip", version.plain()),
+                url: String::new(),
+                size: 9_400_000,
+                kind: crate::catalog::PackageKind::Zip,
+            },
+            checksum: None,
+        });
+        self.launcher_notice = None;
+        self.launcher_staged = false;
     }
 
     /// Screenshot helper: show a download in progress for one app.
@@ -511,6 +659,41 @@ impl LauncherApp {
                     results,
                     finished_at,
                 } => self.handle_refresh_done(results, finished_at),
+                WorkerEvent::LauncherCheckDone { result, checked_at } => {
+                    self.launcher_check_in_flight = false;
+                    if let Ok(raw) = result {
+                        let cache = LauncherReleaseCache {
+                            checked_at,
+                            raw: raw.clone(),
+                        };
+                        if let Some(paths) = self.paths.clone() {
+                            if !self.demo {
+                                let _ = cache.save(&paths.cache_dir.join("launcher-release.json"));
+                            }
+                        }
+                        self.launcher_cache = Some(cache);
+                        self.apply_launcher_raw(&raw);
+                    }
+                    // Errors stay quiet: a failed check never interrupts work.
+                }
+                WorkerEvent::LauncherProgress { downloaded, total } => {
+                    if let Some(job) = self.launcher_job.as_mut() {
+                        job.downloaded = downloaded;
+                        job.total = total;
+                    }
+                }
+                WorkerEvent::LauncherFinished { result } => {
+                    self.launcher_job = None;
+                    match result {
+                        Ok(_waiting) => {
+                            self.launcher_staged = true;
+                            self.launcher_notice = Some(self_update::RESTART_NOTICE.to_string());
+                        }
+                        Err(err) => {
+                            self.launcher_notice = Some(err.user_message());
+                        }
+                    }
+                }
                 WorkerEvent::Progress {
                     app,
                     job_id,
@@ -532,10 +715,15 @@ impl LauncherApp {
                         continue;
                     }
                     self.jobs.remove(&app);
-                    match result {
+                    let in_update_all = self
+                        .update_all
+                        .as_ref()
+                        .map(|run| run.current() == Some(app))
+                        .unwrap_or(false);
+                    let outcome = match &result {
                         Ok(record) => {
                             self.card_errors.remove(&app);
-                            self.manifest.set(app, record);
+                            self.manifest.set(app, record.clone());
                             if let Some(paths) = self.paths.clone() {
                                 if !self.demo {
                                     if let Err(err) = self.manifest.save(&paths.manifest_path) {
@@ -548,16 +736,230 @@ impl LauncherApp {
                                     }
                                 }
                             }
+                            Ok(())
                         }
                         Err(InstallError::Cancelled) => {
                             // Cancel is not an error. The card returns to its
                             // previous Install / Update state.
+                            Err(InstallError::Cancelled)
                         }
                         Err(err) => {
                             self.card_errors.insert(app, err.user_message());
+                            Err(err.clone())
+                        }
+                    };
+                    if in_update_all {
+                        let report = self
+                            .update_all
+                            .as_mut()
+                            .and_then(|run| run.on_finished(app, outcome));
+                        if let Some(report) = report {
+                            self.update_all = None;
+                            self.update_all_report = Some(report);
+                        } else {
+                            self.advance_update_all();
                         }
                     }
                 }
+            }
+        }
+    }
+
+    pub(crate) fn current_launcher_version() -> Version {
+        Version::parse_loose(env!("CARGO_PKG_VERSION")).expect("package version is semver")
+    }
+
+    fn apply_launcher_raw(&mut self, raw: &Value) {
+        let current = Self::current_launcher_version();
+        if let Ok(Some(update)) = self_update::available_update(&current, raw) {
+            self.launcher_update = Some(update);
+        } else {
+            self.launcher_update = None;
+        }
+    }
+
+    /// Quiet self-update check. Never shows a network error.
+    fn start_launcher_check(&mut self) {
+        if self.launcher_check_in_flight
+            || self.demo
+            || !self.network_enabled
+            || self.paths.is_none()
+        {
+            return;
+        }
+        self.launcher_check_in_flight = true;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let result = self_update::fetch_latest_release();
+            let _ = tx.send(WorkerEvent::LauncherCheckDone {
+                result,
+                checked_at: Utc::now(),
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    fn start_launcher_update(&mut self) {
+        if self.launcher_job.is_some() || self.launcher_staged || self.demo {
+            return;
+        }
+        let Some(update) = self.launcher_update.clone() else {
+            return;
+        };
+        let Some(paths) = self.paths.clone() else {
+            return;
+        };
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(err) => {
+                self.launcher_notice = Some(util::one_line(&format!(
+                    "Could not find the launcher file: {err}"
+                )));
+                return;
+            }
+        };
+        if let Err(err) = self_update::check_install_folder(&exe) {
+            self.launcher_notice = Some(err.user_message());
+            return;
+        }
+        self.launcher_notice = None;
+        self.launcher_job = Some(LauncherJob {
+            downloaded: 0,
+            total: update.download.size,
+        });
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let cancel = AtomicBool::new(false);
+            let progress_tx = tx.clone();
+            let progress_ctx = ctx.clone();
+            let result = self_update::download_update(
+                &update,
+                &exe,
+                &paths.downloads_dir,
+                &cancel,
+                move |downloaded, total| {
+                    let _ = progress_tx.send(WorkerEvent::LauncherProgress { downloaded, total });
+                    progress_ctx.request_repaint();
+                },
+            );
+            let _ = tx.send(WorkerEvent::LauncherFinished { result });
+            ctx.request_repaint();
+        });
+    }
+
+    pub(crate) fn any_job_running(&self) -> bool {
+        !self.jobs.is_empty()
+    }
+
+    pub(crate) fn update_all_active(&self) -> bool {
+        self.update_all
+            .as_ref()
+            .map(UpdateAllRun::is_active)
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn update_all_cancelling(&self) -> bool {
+        self.update_all
+            .as_ref()
+            .map(UpdateAllRun::cancelled)
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn launcher_job_view(&self) -> Option<LauncherJobView> {
+        self.launcher_job.as_ref().map(|job| LauncherJobView {
+            downloaded: job.downloaded,
+            total: job.total,
+        })
+    }
+
+    fn start_update_all(&mut self) {
+        if self.update_all_active() || !self.jobs.is_empty() {
+            return;
+        }
+        let apps: Vec<AppId> = ALL_APPS
+            .iter()
+            .copied()
+            .filter(|app| {
+                let view = self.app_view(*app);
+                view.state.is_update_available() && view.has_release && view.job.is_none()
+            })
+            .collect();
+        if apps.is_empty() {
+            return;
+        }
+        self.update_all_report = None;
+        let (run, skipped) = UpdateAllRun::plan(apps, |app| {
+            self.installed_exe_running(app) || install::is_process_running(app.exe_hint())
+        });
+        for app in skipped {
+            self.card_errors
+                .insert(app, format!("Close {} first", app.name()));
+        }
+        self.update_all = Some(run);
+        self.advance_update_all();
+    }
+
+    fn advance_update_all(&mut self) {
+        loop {
+            let Some(run) = self.update_all.as_mut() else {
+                return;
+            };
+            let Some(app) = run.take_next() else {
+                if let Some(report) = run.poll_finished() {
+                    self.update_all = None;
+                    self.update_all_report = Some(report);
+                }
+                return;
+            };
+            if self.installed_exe_running(app) || install::is_process_running(app.exe_hint()) {
+                self.card_errors
+                    .insert(app, format!("Close {} first", app.name()));
+                let report = self
+                    .update_all
+                    .as_mut()
+                    .and_then(|run| run.on_finished(app, Err(InstallError::Running(app))));
+                if let Some(report) = report {
+                    self.update_all = None;
+                    self.update_all_report = Some(report);
+                    return;
+                }
+                continue;
+            }
+            match self.start_install_job(app) {
+                Ok(()) => return,
+                Err(err) => {
+                    self.card_errors.insert(app, err.user_message());
+                    let report = self
+                        .update_all
+                        .as_mut()
+                        .and_then(|run| run.on_finished(app, Err(err)));
+                    if let Some(report) = report {
+                        self.update_all = None;
+                        self.update_all_report = Some(report);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    fn cancel_all(&mut self) {
+        let Some(run) = self.update_all.as_mut() else {
+            return;
+        };
+        let current = run.cancel();
+        let report = run.report();
+        let finished = !run.is_active();
+        if finished {
+            self.update_all = None;
+            self.update_all_report = Some(report);
+        }
+        if let Some(app) = current {
+            if let Some(job) = self.jobs.get_mut(&app) {
+                job.cancelling = true;
+                job.cancel.store(true, Ordering::Relaxed);
             }
         }
     }
@@ -670,7 +1072,12 @@ impl LauncherApp {
         if self.jobs.contains_key(&app) {
             return;
         }
+        if let Err(err) = self.start_install_job(app) {
+            self.card_errors.insert(app, err.user_message());
+        }
+    }
 
+    fn start_install_job(&mut self, app: AppId) -> Result<(), InstallError> {
         let release = self
             .slots
             .get(&app)
@@ -682,26 +1089,21 @@ impl LauncherApp {
                 .get(&app)
                 .and_then(ReleaseSlot::problem)
                 .unwrap_or_else(|| "No Windows x64 download in this release.".to_string());
-            self.card_errors.insert(app, problem);
-            return;
+            return Err(InstallError::Message(problem));
         };
 
         let paths = match &self.paths {
             Some(paths) => paths.clone(),
             None => {
-                self.card_errors.insert(
-                    app,
+                return Err(InstallError::Message(
                     "No data folder is available. Check your permissions.".to_string(),
-                );
-                return;
+                ));
             }
         };
 
         // Never replace an app while its exe is running.
         if self.installed_exe_running(app) || install::is_process_running(app.exe_hint()) {
-            self.card_errors
-                .insert(app, format!("Close {} first", app.name()));
-            return;
+            return Err(InstallError::Running(app));
         }
 
         let job_id = self.job_counter.wrapping_add(1);
@@ -753,6 +1155,7 @@ impl LauncherApp {
             });
             ctx.request_repaint();
         });
+        Ok(())
     }
 
     fn open_app(&mut self, app: AppId) {
@@ -860,12 +1263,17 @@ impl LauncherApp {
                     job.cancel.store(true, Ordering::Relaxed);
                 }
             }
+            UiAction::UpdateAll => self.start_update_all(),
+            UiAction::CancelAll => self.cancel_all(),
+            UiAction::InstallLauncherUpdate => self.start_launcher_update(),
             UiAction::AskRemove(app) => self.ask_remove(app),
             UiAction::CloseModal => self.pending_remove = None,
             UiAction::ConfirmRemove => self.confirm_remove(),
             UiAction::OpenAbout => {
                 self.pending_remove = None;
                 self.about_open = true;
+                // About always asks GitHub quietly, even inside the daily window.
+                self.start_launcher_check();
             }
             UiAction::CloseAbout => self.about_open = false,
         }
@@ -897,7 +1305,11 @@ impl LauncherApp {
             self.apply_action(action);
         }
 
-        if self.refresh_in_flight || !self.jobs.is_empty() {
+        if self.refresh_in_flight
+            || !self.jobs.is_empty()
+            || self.launcher_job.is_some()
+            || self.launcher_check_in_flight
+        {
             ui.ctx().request_repaint_after(Duration::from_millis(80));
         } else if self.network_enabled && !self.demo && self.paths.is_some() {
             let wait = self

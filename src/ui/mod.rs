@@ -14,14 +14,14 @@ use crate::catalog::AppId;
 use crate::install::JobStage;
 use crate::state::InstallState;
 use crate::theme::{
-    self, Theme, AMBER, DANGER, EMBER, GROVE, ORANGE, STATUS_BAR_HEIGHT, STREAM, TOP_BAR_HEIGHT,
-    WRAP_MAX_WIDTH, WRAP_PADDING,
+    self, Theme, AMBER, DANGER, EMBER, GROVE, ORANGE, STATUS_BAR_HEIGHT, STREAM, SUCCESS,
+    TOP_BAR_HEIGHT, WRAP_MAX_WIDTH, WRAP_PADDING,
 };
 use crate::util;
 use crate::version::Version;
 use widgets::{
-    button_at, button_width, icon_button_at, segment_at, segment_width, tbtn_at, tbtn_width,
-    ButtonKind, ButtonSize, ViewMode, DETENT_LIP, SEGMENT_HEIGHT, TBTN_HEIGHT,
+    button_at, button_width, icon_button_at, progress_bar, segment_at, segment_width, tbtn_at,
+    tbtn_width, ButtonKind, ButtonSize, ViewMode, DETENT_LIP, SEGMENT_HEIGHT, TBTN_HEIGHT,
 };
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -314,7 +314,7 @@ pub fn draw_launcher(ui: &mut Ui, app: &LauncherApp, theme: &Theme, actions: &mu
     if let Some(app_id) = app.pending_remove {
         draw_remove_modal(ui, full, app_id, app, theme, actions);
     } else if app.about_open {
-        draw_about_modal(ui, full, theme, actions);
+        draw_about_modal(ui, full, app, theme, actions);
     }
 
     draw_tooltips(ui, full, theme);
@@ -356,7 +356,7 @@ fn draw_top_bar(
         theme.bg,
     );
     let word_font = theme::font_semibold(15.5);
-    let word = "opencode";
+    let word = "opp";
     let word_x = content_left + 20.0 + 9.0;
     painter.text(
         pos2(word_x, center_y),
@@ -453,6 +453,50 @@ fn draw_top_bar(
     }
     if refresh_response.clicked() {
         actions.push(UiAction::Refresh);
+    }
+
+    // Update all: sequential update of every app that has an update. While
+    // a run is active the same button becomes Cancel all.
+    let update_all_active = app.update_all_active();
+    let update_all_label = if update_all_active {
+        "Cancel all"
+    } else {
+        "Update all"
+    };
+    let update_all_width = tbtn_width(ui, update_all_label);
+    let update_all_rect = Rect::from_min_size(
+        pos2(refresh_rect.left() - 8.0 - update_all_width, button_y),
+        vec2(update_all_width, TBTN_HEIGHT),
+    );
+    let update_all_enabled = if update_all_active {
+        !app.update_all_cancelling()
+    } else {
+        app.summary().updates > 0 && !app.any_job_running()
+    };
+    let update_all_response = tbtn_at(
+        ui,
+        update_all_rect,
+        "top-update-all",
+        update_all_label,
+        update_all_enabled,
+        theme,
+    );
+    if update_all_response.hovered() {
+        let tip = if update_all_active {
+            "Stop after the current download"
+        } else if app.summary().updates == 0 {
+            "No app has an update"
+        } else {
+            "Update every app that has an update, one after another"
+        };
+        queue_tooltip(ui, update_all_rect, tip);
+    }
+    if update_all_response.clicked() {
+        actions.push(if update_all_active {
+            UiAction::CancelAll
+        } else {
+            UiAction::UpdateAll
+        });
     }
 }
 
@@ -917,12 +961,17 @@ fn draw_status_bar(ui: &Ui, rect: Rect, app: &LauncherApp, theme: &Theme) {
         None => "Never".to_string(),
     };
 
-    // Left group: app count, installed count, updates available.
-    let left_segments = [
+    // Left group: app count, installed count, updates available, and after
+    // an Update all run the number updated and skipped.
+    let mut left_segments = vec![
         (format!("{:02}", summary.apps), "Apps".to_string()),
         (format!("{:02}", summary.installed), "Installed".to_string()),
         (format!("{:02}", summary.updates), updates_label.to_string()),
     ];
+    if let Some(report) = app.update_all_report {
+        left_segments.push((format!("{:02}", report.updated), "Updated".to_string()));
+        left_segments.push((format!("{:02}", report.skipped), "Skipped".to_string()));
+    }
     let mut x = content_left;
     for (index, (value, label)) in left_segments.iter().enumerate() {
         x += status_pair(ui, x, center_y, value, label, theme.text, theme.faint);
@@ -1174,7 +1223,13 @@ fn draw_remove_modal(
 // About dialog
 // ---------------------------------------------------------------------------
 
-fn draw_about_modal(ui: &mut Ui, full: Rect, theme: &Theme, actions: &mut Vec<UiAction>) {
+fn draw_about_modal(
+    ui: &mut Ui,
+    full: Rect,
+    app: &LauncherApp,
+    theme: &Theme,
+    actions: &mut Vec<UiAction>,
+) {
     let ctx = ui.ctx().clone();
     egui::Area::new(Id::unique("about-area"))
         .order(egui::Order::Foreground)
@@ -1184,8 +1239,13 @@ fn draw_about_modal(ui: &mut Ui, full: Rect, theme: &Theme, actions: &mut Vec<Ui
             let painter = ui.painter().clone();
             painter.rect_filled(full, 0.0, theme.scrim());
 
+            let job = app.launcher_job_view();
+            let show_update = app.launcher_update.is_some()
+                || job.is_some()
+                || app.launcher_notice.is_some()
+                || app.launcher_staged;
             let dialog_width = 500.0_f32.min(full.width() - 40.0);
-            let dialog_height = 356.0;
+            let dialog_height = if show_update { 480.0 } else { 356.0 };
             let dialog = Rect::from_center_size(full.center(), vec2(dialog_width, dialog_height));
             let radius = CornerRadius::same(theme::RADIUS_MD);
             painter.rect_filled(dialog, radius, theme.surface);
@@ -1212,7 +1272,7 @@ fn draw_about_modal(ui: &mut Ui, full: Rect, theme: &Theme, actions: &mut Vec<Ui
             painter.text(
                 pos2(left, top + 58.0),
                 Align2::LEFT_CENTER,
-                "opencode Launcher",
+                "opp Launcher",
                 theme::font_semibold(25.0),
                 theme.text,
             );
@@ -1268,6 +1328,83 @@ fn draw_about_modal(ui: &mut Ui, full: Rect, theme: &Theme, actions: &mut Vec<Ui
                     Align2::LEFT_CENTER,
                 );
                 theme::paint_figure(ui, value, pos2(right, row_y), theme.text, Align2::RIGHT_CENTER);
+            }
+
+            // Launcher self-update block: shown when GitHub has a newer
+            // release, while it downloads, and with the result line.
+            if show_update {
+                theme::hairline_h(ui, left, top + 278.0, content_width, theme.line_strong);
+                theme::label(
+                    ui,
+                    "Launcher update",
+                    pos2(left, top + 300.0),
+                    theme.faint,
+                    Align2::LEFT_CENTER,
+                );
+                let current = LauncherApp::current_launcher_version().tag();
+                let version_text = match &app.launcher_update {
+                    Some(update) => format!("{current} → {}", update.label()),
+                    None => current,
+                };
+                theme::paint_figure(
+                    ui,
+                    &version_text,
+                    pos2(right, top + 300.0),
+                    theme.text,
+                    Align2::RIGHT_CENTER,
+                );
+
+                if let Some(job) = &job {
+                    let bar = Rect::from_min_size(
+                        pos2(left, top + 370.0),
+                        vec2(content_width, 4.0),
+                    );
+                    progress_bar(ui, bar, job.fraction(), theme.brand, theme);
+                    painter.text(
+                        pos2(left, top + 388.0),
+                        Align2::LEFT_CENTER,
+                        format!("Downloading launcher {}%", job.percent()),
+                        theme::font_regular(13.0),
+                        theme.text,
+                    );
+                } else {
+                    let label = "Update launcher";
+                    let update_width = button_width(ui, label, ButtonSize::Regular);
+                    let update_rect = Rect::from_min_size(
+                        pos2(left, top + 316.0),
+                        vec2(update_width, ButtonSize::Regular.height()),
+                    );
+                    let enabled = app.launcher_update.is_some() && !app.launcher_staged;
+                    let update_response = button_at(
+                        ui,
+                        update_rect,
+                        "about-update-launcher",
+                        label,
+                        ButtonKind::Primary,
+                        ButtonSize::Regular,
+                        enabled,
+                        theme,
+                    );
+                    if update_response.clicked() {
+                        actions.push(UiAction::InstallLauncherUpdate);
+                    }
+                    if let Some(notice) = &app.launcher_notice {
+                        let color = if app.launcher_staged {
+                            SUCCESS
+                        } else {
+                            DANGER
+                        };
+                        theme::paint_line(
+                            ui,
+                            &util::one_line(notice),
+                            pos2(left, top + 374.0),
+                            theme::font_regular(13.5),
+                            color,
+                            Align2::LEFT_CENTER,
+                            Some(content_width),
+                        );
+                    }
+                }
             }
 
             // Icon button close, top-right, with a drawn cross and a 2px lip.

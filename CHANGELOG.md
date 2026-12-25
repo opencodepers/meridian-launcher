@@ -1,6 +1,13 @@
 # Changelog
 
-All notable changes to opencode Launcher are recorded here.
+All notable changes to opp Launcher are recorded here.
+
+## [Unreleased]
+
+### Added
+
+- **Update all** in the top bar: updates every app with an update one after another, skips apps that are running, shows per-card percent, becomes **Cancel all** while running, and reports updated and skipped counts in the status bar.
+- **Launcher self-update**: quiet daily check at start and on About, **Update launcher** button, SHA-256 check against `SHA256SUMS`, waiting file beside the exe and swap on the next start.
 
 ## [0.1.0] - 2026-12-15
 
