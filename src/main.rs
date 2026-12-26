@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::sync::Arc;
+
 use eframe::egui;
-use opencode_launcher::{self_update, LauncherApp};
+use opencode_launcher::{icon, self_update, LauncherApp};
 
 fn main() -> eframe::Result<()> {
     // Swap in a waiting launcher update from the previous run. On Windows the
@@ -12,9 +14,14 @@ fn main() -> eframe::Result<()> {
         }
     }
 
+    // The launcher's own icon (the Meridian mark on a dark tile), shared with
+    // the tray icon. No stock art.
+    let window_icon = Arc::new(icon::egui_icon(icon::WINDOW_ICON_SIZE));
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("opp Launcher")
+            .with_icon(window_icon)
             .with_inner_size([1100.0, 720.0])
             .with_min_inner_size([860.0, 600.0]),
         ..Default::default()

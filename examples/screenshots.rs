@@ -265,5 +265,52 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
     }
 
+    // Tray behaviour shots in docs/shots/tray/ with a scene.json. The Windows
+    // notification-area icon is native and cannot be captured in the headless
+    // renderer, so each shot shows the launcher with the tray menu preview and
+    // the tray behaviour text. The icon in the preview is rendered from the
+    // same pixels that the Windows tray uses.
+    let tray_dir = PathBuf::from("docs/shots/tray");
+    let tray_themes = [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)];
+    let mut tray_scenes = Vec::new();
+    for (theme_name, theme_mode) in tray_themes {
+        for (size_name, size) in shot_sizes {
+            let mut tray_app = LauncherApp::demo(theme_mode, ViewMode::Grid);
+            tray_app.demo_set_tray_menu(true);
+            let file = format!("tray-menu-{theme_name}-{size_name}.png");
+            render(tray_app, size, &tray_dir.join(&file))?;
+            tray_scenes.push(serde_json::json!({
+                "file": file,
+                "width": size.0 as u32,
+                "height": size.1 as u32,
+                "theme": theme_name,
+                "view": "grid",
+                "scene": "tray_menu_preview",
+                "description": format!(
+                    "opp Launcher at {size_name} in the {theme_name} theme with the tray menu preview open: Show, Check for updates and Quit, plus the tray behaviour text (left click toggles the window, close hides to the tray, Quit exits, no-tray fallback logs a line)."
+                ),
+            }));
+        }
+    }
+    let scene_json = serde_json::json!({
+        "schema": 1,
+        "generated_by": "cargo run --release --example screenshots",
+        "tray_icon_captured": false,
+        "tray_icon_note": "The Windows notification-area icon is a native Win32 icon and cannot be captured in the headless Linux screenshot renderer. These shots show the launcher window with the tray menu preview and the tray behaviour text instead. The icon in the preview is rendered from the same pixels (src/icon.rs) that the Windows tray icon uses.",
+        "menu_items": ["Show", "Check for updates", "Quit"],
+        "behaviour": {
+            "left_click": "show or hide the window",
+            "right_click": "open the tray menu",
+            "close": "hide to the tray while the tray icon is available",
+            "quit": "exit the launcher",
+            "no_tray": "normal window close; one line in launcher.log"
+        },
+        "scenes": tray_scenes,
+    });
+    std::fs::create_dir_all(&tray_dir)?;
+    let scene_path = tray_dir.join("scene.json");
+    std::fs::write(&scene_path, format!("{scene_json:#}\n"))?;
+    println!("wrote {}", scene_path.display());
+
     Ok(())
 }

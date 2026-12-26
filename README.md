@@ -17,6 +17,7 @@ Screenshots are in `docs/shots/` and `docs/screenshots/`. The sections below lis
 - **Running-app guard**: a new version is never swapped in while the app's exe is running; the launcher says `Close Stream first` (or Grove / OpenEmber).
 - **Update all** in the top bar updates every app that has an update, one after another, never two downloads at once. An app whose exe is running is skipped with the same `Close Stream first` message and the run carries on with the others. Each affected card shows its own percent, the top bar button becomes **Cancel all**, and the run stops after the current download when cancelled. At the end the status bar reports how many apps were updated and how many were skipped. The button is disabled when no app has an update.
 - **Launcher self-update**: the launcher checks `https://api.github.com/repos/opencodepers/meridian-launcher/releases/latest` quietly at start (at most once a day) and again on **About**. When a newer release exists, **About** shows it with an **Update launcher** button. It downloads the release zip, checks the SHA-256 against the `SHA256SUMS` asset when present (a failure deletes the download and shows `Checksum failed. Download deleted.`), writes the new exe to a waiting file beside the current exe, and swaps it in on the next start after the old process exits. The running exe is never replaced. A folder that cannot be written is reported in one line.
+- **Tray icon (Windows)**: while the launcher runs, its own icon (the Meridian mark on a dark tile, not stock art) sits in the notification area. Left click shows or hides the window. Right click opens a small menu with **Show**, **Check for updates** and **Quit**. Closing the window hides it to the tray and the launcher keeps running; **Quit** really exits. When no tray is available, the window closes as usual and the launcher writes one line to `launcher.log`.
 - **Remove** asks for confirmation once, shows the folder, and deletes only that app's folder.
 - **About** in the top bar opens a custom dialog with the launcher name, version, data folder and design system, plus any launcher update.
 - **Bottom status bar** in small mono type: app count, installed count, updates available, last check time and launcher version.
@@ -36,6 +37,7 @@ Windows uses `%LOCALAPPDATA%\opencode`. If that folder cannot be created or writ
     catalog.json     last GitHub answer and last check time
     launcher-release.json  last opp Launcher release answer (daily check)
     downloads\       temporary .part downloads (removed when the job ends)
+  launcher.log       one line when the tray icon is unavailable (and other startup notes)
 ```
 
 A staged launcher update is written to `opencode-launcher.new.exe` beside the current exe and swapped in on the next start. The current exe is never replaced while it runs.
@@ -82,7 +84,7 @@ cd meridian-launcher
 cargo run --release
 ```
 
-The release binary is `target\release\opencode-launcher.exe` and the window title is `opp Launcher`. The window opens at 1100x720 and resizes down to 860x600. The app builds with `eframe`/`egui` 0.38 on `wgpu`; there is no web view.
+The release binary is `target\release\opencode-launcher.exe` and the window title is `opp Launcher`. The window opens at 1100x720 and resizes down to 860x600. The app builds with `eframe`/`egui` 0.38 on `wgpu`; there is no web view. The tray icon is built for Windows only. Other systems use normal window behaviour and log a line saying that no tray is available.
 
 ## Tests and screenshots
 
@@ -93,7 +95,9 @@ cargo clippy --all-targets
 cargo run --example screenshots   # needs a Vulkan-capable GPU or software driver
 ```
 
-The tests use recorded GitHub release JSON in `tests/fixtures/`: picking the right asset for all three apps (including future version names and non-Windows lookalikes), checksum parsing, version comparison with and without a leading `v`, install/update state logic, cache round-trip, manifest round-trip, safe folder removal, zip staging, theme tokens, and the motion curves. `tests/update_all.rs` drives Update all with a fake catalog and a fake downloader (two updates, a running-app skip, a cancel midway). `tests/self_update.rs` covers the launcher self-update with no usable release, a newer release, a bad checksum and a folder that cannot be written.
+The tests use recorded GitHub release JSON in `tests/fixtures/`: picking the right asset for all three apps (including future version names and non-Windows lookalikes), checksum parsing, version comparison with and without a leading `v`, install/update state logic, cache round-trip, manifest round-trip, safe folder removal, zip staging, theme tokens, and the motion curves. `tests/update_all.rs` drives Update all with a fake catalog and a fake downloader (two updates, a running-app skip, a cancel midway). `tests/self_update.rs` covers the launcher self-update with no usable release, a newer release, a bad checksum and a folder that cannot be written. Launcher self-update has only been tested on Linux so far: the tests use a fake download and the Linux waiting-file swap, and the read-only-folder test is `#[cfg(unix)]`. The Windows start-up swap (`opencode-launcher.new.exe` moved in place by a hidden `cmd` helper after the old process exits) has not been run on Windows yet; it still needs a manual test on a Windows machine.
+
+`src/tray.rs` unit tests cover the tray menu actions (Show, Check for updates, Quit), the left-click show/hide toggle, close-to-tray with a tray, normal close when no tray is available, and the one-line log fallback. `src/icon.rs` tests cover the launcher's own icon pixels.
 
 Update all and launcher self-update shots are in `docs/shots/` at 1440x900 and 1280x800:
 
@@ -102,6 +106,14 @@ Update all and launcher self-update shots are in `docs/shots/` at 1440x900 and 1
 | Update all running (Cancel all visible) | [1440x900](docs/shots/update-all-running-dark-1440x900.png), [1280x800](docs/shots/update-all-running-dark-1280x800.png) | [1440x900](docs/shots/update-all-running-light-1440x900.png), [1280x800](docs/shots/update-all-running-light-1280x800.png) |
 | Status after Update all | [1440x900](docs/shots/update-all-done-dark-1440x900.png), [1280x800](docs/shots/update-all-done-dark-1280x800.png) | — |
 | About with a launcher update | [1440x900](docs/shots/about-update-dark-1440x900.png), [1280x800](docs/shots/about-update-dark-1280x800.png) | — |
+
+Tray shots are in `docs/shots/tray/` at 1440x900 and 1280x800, with a `scene.json` that describes each scene:
+
+| View | Dark | Light |
+| ---- | ---- | ----- |
+| Tray menu preview and tray behaviour | [1440x900](docs/shots/tray/tray-menu-dark-1440x900.png), [1280x800](docs/shots/tray/tray-menu-dark-1280x800.png) | [1440x900](docs/shots/tray/tray-menu-light-1440x900.png), [1280x800](docs/shots/tray/tray-menu-light-1280x800.png) |
+
+The Windows notification-area icon is a native icon and cannot be captured in the headless Linux renderer, so the tray shots show the launcher window with the tray menu preview and the behaviour text instead. The icon in the preview is drawn from the same pixels as the real tray icon.
 
 Grid and table shots are written to `docs/screenshots/` by the headless `egui_kittest` example:
 

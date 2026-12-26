@@ -17,6 +17,7 @@ use crate::theme::{
     self, Theme, AMBER, DANGER, EMBER, GROVE, ORANGE, STATUS_BAR_HEIGHT, STREAM, SUCCESS,
     TOP_BAR_HEIGHT, WRAP_MAX_WIDTH, WRAP_PADDING,
 };
+use crate::tray::TrayAction;
 use crate::util;
 use crate::version::Version;
 use widgets::{
@@ -315,6 +316,10 @@ pub fn draw_launcher(ui: &mut Ui, app: &LauncherApp, theme: &Theme, actions: &mu
         draw_remove_modal(ui, full, app_id, app, theme, actions);
     } else if app.about_open {
         draw_about_modal(ui, full, app, theme, actions);
+    }
+
+    if app.tray_preview_menu {
+        draw_tray_preview(ui, full, theme);
     }
 
     draw_tooltips(ui, full, theme);
@@ -1460,4 +1465,269 @@ fn draw_about_modal(
                 actions.push(UiAction::CloseAbout);
             }
         });
+}
+
+// ---------------------------------------------------------------------------
+// Tray preview (demo/screenshot only: the real tray menu is a native Windows
+// popup and the notification area is drawn by Windows, not by the launcher)
+// ---------------------------------------------------------------------------
+
+/// Paint the launcher's own icon into `rect`, from the same RGBA pixels that
+/// the Windows tray icon and the window icon use.
+fn paint_app_icon(ui: &Ui, rect: Rect) {
+    let ctx = ui.ctx().clone();
+    let key = Id::unique("opp-launcher-icon-texture");
+    let texture = match ctx.data(|data| data.get_temp::<egui::TextureHandle>(key)) {
+        Some(texture) => texture,
+        None => {
+            let (rgba, width, height) = crate::icon::icon_rgba(crate::icon::WINDOW_ICON_SIZE);
+            let image =
+                egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &rgba);
+            let texture =
+                ctx.load_texture("opp-launcher-icon", image, egui::TextureOptions::LINEAR);
+            ctx.data_mut(|data| data.insert_temp(key, texture.clone()));
+            texture
+        }
+    };
+    ui.painter().image(
+        texture.id(),
+        rect,
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+        Color32::WHITE,
+    );
+}
+
+/// In-window preview of the tray behaviour on Windows: the tray menu
+/// (Show, Check for updates, Quit) and one line for each interaction.
+fn draw_tray_preview(ui: &Ui, full: Rect, theme: &Theme) {
+    let painter = ui.painter().clone();
+    painter.rect_filled(
+        full,
+        0.0,
+        Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0C, 0xC4),
+    );
+
+    let card_w = 860.0_f32.min(full.width() - 64.0);
+    let card_h = 468.0_f32.min(full.height() - 64.0);
+    let card = Rect::from_center_size(full.center(), vec2(card_w, card_h));
+    let radius = CornerRadius::same(theme::RADIUS_MD);
+    painter.rect_filled(card, radius, theme.surface);
+    painter.rect_stroke(
+        card,
+        radius,
+        Stroke::new(1.0, theme.line_strong),
+        egui::StrokeKind::Inside,
+    );
+
+    let pad = 36.0;
+    let left = card.min.x + pad;
+    let right = card.max.x - pad;
+    let top = card.min.y + pad;
+
+    // Left column: heading and the behaviour rules.
+    let left_w = 430.0_f32.min(card_w - 2.0 * pad - 282.0);
+    theme::label(
+        ui,
+        "Tray icon · Windows",
+        pos2(left, top + 8.0),
+        theme.faint,
+        Align2::LEFT_CENTER,
+    );
+    painter.text(
+        pos2(left, top + 44.0),
+        Align2::LEFT_CENTER,
+        "Runs in the tray.",
+        theme::font_semibold(32.0),
+        theme.text,
+    );
+    let intro = "While opp Launcher runs, its own icon sits in the notification area. The window can hide; the launcher keeps working.";
+    let intro_galley = wrap_lines(ui, intro, theme::font_regular(14.5), theme.muted, left_w);
+    painter.galley(pos2(left, top + 74.0), intro_galley, theme.muted);
+
+    let rows: [(&str, &str); 5] = [
+        ("Left click", "Show or hide the window."),
+        (
+            "Right click",
+            "Open the tray menu: Show, Check for updates, Quit.",
+        ),
+        (
+            "Close (X)",
+            "Hide the window to the tray. The launcher keeps running.",
+        ),
+        ("Quit", "Exit for real, from the tray menu."),
+        (
+            "No tray",
+            "Normal window close, plus one line in launcher.log.",
+        ),
+    ];
+    let mut y = top + 142.0;
+    for (index, (key, value)) in rows.iter().enumerate() {
+        if index > 0 {
+            theme::hairline_h(ui, left, y - 9.0, left_w, theme.line);
+        }
+        theme::label(
+            ui,
+            key,
+            pos2(left, y + 8.0),
+            theme.faint,
+            Align2::LEFT_CENTER,
+        );
+        theme::paint_line(
+            ui,
+            value,
+            pos2(left, y + 27.0),
+            theme::font_regular(14.0),
+            theme.text,
+            Align2::LEFT_CENTER,
+            Some(left_w),
+        );
+        y += 50.0;
+    }
+
+    // Right column: the tray menu itself, with a header that shows the app's
+    // own icon, then the icon at its tray size.
+    let menu_w = 250.0;
+    let menu_x = right - menu_w;
+    theme::label(
+        ui,
+        "Tray menu preview",
+        pos2(menu_x, top + 8.0),
+        theme.faint,
+        Align2::LEFT_CENTER,
+    );
+    let caption =
+        "Right click the tray icon. The real menu is a native Windows popup; these are its items.";
+    let caption_galley = wrap_lines(ui, caption, theme::font_regular(12.5), theme.muted, menu_w);
+    painter.galley(pos2(menu_x, top + 24.0), caption_galley, theme.muted);
+
+    let header_h = 58.0;
+    let row_h = 34.0;
+    let menu_top = top + 86.0;
+    let panel = Rect::from_min_size(
+        pos2(menu_x, menu_top),
+        vec2(
+            menu_w,
+            header_h + 1.0 + 6.0 + row_h + row_h + 14.0 + row_h + 6.0,
+        ),
+    );
+    painter.rect_filled(panel, CornerRadius::same(theme::RADIUS_SM), theme.surface2);
+    painter.rect_stroke(
+        panel,
+        CornerRadius::same(theme::RADIUS_SM),
+        Stroke::new(1.0, theme.line_strong),
+        egui::StrokeKind::Inside,
+    );
+
+    // Header: icon + name + state.
+    paint_app_icon(
+        ui,
+        Rect::from_min_size(
+            pos2(panel.min.x + 14.0, panel.min.y + 15.0),
+            vec2(28.0, 28.0),
+        ),
+    );
+    painter.text(
+        pos2(panel.min.x + 52.0, panel.min.y + 24.0),
+        Align2::LEFT_CENTER,
+        "opp Launcher",
+        theme::font_medium(14.0),
+        theme.text,
+    );
+    theme::paint_tracked(
+        ui,
+        "RUNNING IN TRAY",
+        pos2(panel.min.x + 52.0, panel.min.y + 41.0),
+        theme::font_mono_medium(9.5),
+        theme.faint,
+        0.9,
+        Align2::LEFT_CENTER,
+    );
+    theme::hairline_h(
+        ui,
+        panel.min.x + 1.0,
+        panel.min.y + header_h,
+        panel.width() - 2.0,
+        theme.line_strong,
+    );
+
+    let item_font = theme::font_medium(13.5);
+    let item_x = panel.min.x + 6.0;
+    let item_w = panel.width() - 12.0;
+    let mut item_y = panel.min.y + header_h + 1.0 + 6.0;
+
+    // Show: the highlighted (hover) item.
+    let show_rect = Rect::from_min_size(pos2(item_x, item_y), vec2(item_w, row_h));
+    theme::fill_rounded(ui, show_rect, theme::RADIUS_SM, theme.surface3);
+    theme::stroke_rounded(ui, show_rect, theme::RADIUS_SM, theme.line_strong, 1.0);
+    painter.text(
+        pos2(item_x + 12.0, show_rect.center().y),
+        Align2::LEFT_CENTER,
+        TrayAction::Show.label(),
+        item_font.clone(),
+        theme.text,
+    );
+    item_y += row_h;
+
+    // Check for updates.
+    let check_rect = Rect::from_min_size(pos2(item_x, item_y), vec2(item_w, row_h));
+    painter.text(
+        pos2(item_x + 12.0, check_rect.center().y),
+        Align2::LEFT_CENTER,
+        TrayAction::CheckForUpdates.label(),
+        item_font.clone(),
+        theme.text,
+    );
+    item_y += row_h + 6.0;
+
+    // Separator, then Quit.
+    theme::hairline_h(
+        ui,
+        panel.min.x + 8.0,
+        item_y,
+        panel.width() - 16.0,
+        theme.line,
+    );
+    item_y += 7.0;
+    let quit_rect = Rect::from_min_size(pos2(item_x, item_y), vec2(item_w, row_h));
+    painter.text(
+        pos2(item_x + 12.0, quit_rect.center().y),
+        Align2::LEFT_CENTER,
+        TrayAction::Quit.label(),
+        item_font,
+        theme.text,
+    );
+
+    // The app's own icon at tray size, with a note that it is not stock art.
+    let icon_top = panel.max.y + 26.0;
+    theme::label(
+        ui,
+        "Tray icon",
+        pos2(menu_x, icon_top),
+        theme.faint,
+        Align2::LEFT_CENTER,
+    );
+    paint_app_icon(
+        ui,
+        Rect::from_min_size(pos2(menu_x, icon_top + 14.0), vec2(32.0, 32.0)),
+    );
+    painter.text(
+        pos2(menu_x + 46.0, icon_top + 23.0),
+        Align2::LEFT_CENTER,
+        "opp Launcher's own icon",
+        theme::font_medium(13.5),
+        theme.text,
+    );
+    let icon_note = "The Meridian mark on a dark tile. The tray and the window use these pixels.";
+    let note_galley = wrap_lines(
+        ui,
+        icon_note,
+        theme::font_regular(12.0),
+        theme.muted,
+        menu_w - 46.0,
+    );
+    painter.galley(
+        pos2(menu_x + 46.0, icon_top + 33.0),
+        note_galley,
+        theme.muted,
+    );
 }

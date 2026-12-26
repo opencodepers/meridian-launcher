@@ -1,0 +1,56 @@
+{
+  "behaviour": {
+    "close": "hide to the tray while the tray icon is available",
+    "left_click": "show or hide the window",
+    "no_tray": "normal window close; one line in launcher.log",
+    "quit": "exit the launcher",
+    "right_click": "open the tray menu"
+  },
+  "generated_by": "cargo run --release --example screenshots",
+  "menu_items": [
+    "Show",
+    "Check for updates",
+    "Quit"
+  ],
+  "scenes": [
+    {
+      "description": "opp Launcher at 1440x900 in the dark theme with the tray menu preview open: Show, Check for updates and Quit, plus the tray behaviour text (left click toggles the window, close hides to the tray, Quit exits, no-tray fallback logs a line).",
+      "file": "tray-menu-dark-1440x900.png",
+      "height": 900,
+      "scene": "tray_menu_preview",
+      "theme": "dark",
+      "view": "grid",
+      "width": 1440
+    },
+    {
+      "description": "opp Launcher at 1280x800 in the dark theme with the tray menu preview open: Show, Check for updates and Quit, plus the tray behaviour text (left click toggles the window, close hides to the tray, Quit exits, no-tray fallback logs a line).",
+      "file": "tray-menu-dark-1280x800.png",
+      "height": 800,
+      "scene": "tray_menu_preview",
+      "theme": "dark",
+      "view": "grid",
+      "width": 1280
+    },
+    {
+      "description": "opp Launcher at 1440x900 in the light theme with the tray menu preview open: Show, Check for updates and Quit, plus the tray behaviour text (left click toggles the window, close hides to the tray, Quit exits, no-tray fallback logs a line).",
+      "file": "tray-menu-light-1440x900.png",
+      "height": 900,
+      "scene": "tray_menu_preview",
+      "theme": "light",
+      "view": "grid",
+      "width": 1440
+    },
+    {
+      "description": "opp Launcher at 1280x800 in the light theme with the tray menu preview open: Show, Check for updates and Quit, plus the tray behaviour text (left click toggles the window, close hides to the tray, Quit exits, no-tray fallback logs a line).",
+      "file": "tray-menu-light-1280x800.png",
+      "height": 800,
+      "scene": "tray_menu_preview",
+      "theme": "light",
+      "view": "grid",
+      "width": 1280
+    }
+  ],
+  "schema": 1,
+  "tray_icon_captured": false,
+  "tray_icon_note": "The Windows notification-area icon is a native Win32 icon and cannot be captured in the headless Linux screenshot renderer. These shots show the launcher window with the tray menu preview and the tray behaviour text instead. The icon in the preview is rendered from the same pixels (src/icon.rs) that the Windows tray icon uses."
+}

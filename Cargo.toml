@@ -16,6 +16,12 @@ sha2 = "0.10"
 ureq = { version = "2.12.1", default-features = false, features = ["tls", "gzip"] }
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 
+# The tray icon is Windows-only; other platforms fall back to normal window
+# behaviour and log one line. Keeping it target-specific also keeps the
+# Linux test build free of GTK/AppIndicator system libraries.
+[target.'cfg(windows)'.dependencies]
+tray-icon = "0.29"
+
 [dev-dependencies]
 egui_kittest = { version = "0.38.1", features = ["wgpu", "eframe"] }
 image = { version = "0.25", default-features = false, features = ["png"] }

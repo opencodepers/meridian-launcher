@@ -17,6 +17,7 @@ use crate::net;
 use crate::self_update::{self, LauncherReleaseCache, LauncherUpdate, SelfUpdateError};
 use crate::state::{self, CatalogSummary, InstallState};
 use crate::theme::{Theme, ThemeMode, AMBER, DANGER, SUCCESS};
+use crate::tray::{self, CloseRequest, TrayEffect, TraySignal, TrayState};
 use crate::ui::widgets::ViewMode;
 use crate::update_all::{UpdateAllReport, UpdateAllRun};
 use crate::util;
@@ -308,6 +309,13 @@ pub struct LauncherApp {
     network_enabled: bool,
     demo_now: Option<DateTime<Utc>>,
     demo: bool,
+    tray: TrayState,
+    tray_backend: Option<tray::TrayBackend>,
+    tray_tx: Sender<TraySignal>,
+    tray_rx: Receiver<TraySignal>,
+    tray_initialized: bool,
+    /// Demo/screenshot switch for the in-window tray menu preview.
+    pub(crate) tray_preview_menu: bool,
 }
 
 impl LauncherApp {
@@ -316,6 +324,7 @@ impl LauncherApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = cc.egui_ctx.clone();
         let (tx, rx) = mpsc::channel();
+        let (tray_tx, tray_rx) = mpsc::channel();
         let mut app = Self {
             ctx,
             paths: None,
@@ -348,6 +357,12 @@ impl LauncherApp {
             network_enabled: true,
             demo_now: None,
             demo: false,
+            tray: TrayState::new(false),
+            tray_backend: None,
+            tray_tx,
+            tray_rx,
+            tray_initialized: false,
+            tray_preview_menu: false,
         };
 
         match AppPaths::discover() {
@@ -395,6 +410,7 @@ impl LauncherApp {
     /// layout checks. Never starts a worker or touches the network.
     pub fn demo(theme_mode: ThemeMode, view: ViewMode) -> Self {
         let (tx, rx) = mpsc::channel();
+        let (tray_tx, tray_rx) = mpsc::channel();
         let paths = AppPaths::at(PathBuf::from(r"C:\Users\Skyray\AppData\Local\opencode"));
 
         let mut manifest = Manifest::default();
@@ -474,6 +490,13 @@ impl LauncherApp {
             network_enabled: false,
             demo_now: Some(demo_now),
             demo: true,
+            tray: TrayState::new(false),
+            tray_backend: None,
+            tray_tx,
+            tray_rx,
+            // Demo mode never touches the real tray or writes a log line.
+            tray_initialized: true,
+            tray_preview_menu: false,
         }
     }
 
@@ -544,6 +567,12 @@ impl LauncherApp {
         });
         self.launcher_notice = None;
         self.launcher_staged = false;
+    }
+
+    /// Screenshot helper: show the in-window preview of the tray menu and
+    /// the tray behaviour text.
+    pub fn demo_set_tray_menu(&mut self, open: bool) {
+        self.tray_preview_menu = open;
     }
 
     /// Screenshot helper: show a download in progress for one app.
@@ -1279,6 +1308,95 @@ impl LauncherApp {
         }
     }
 
+    /// Start the tray once, on the first frame, when the event loop is
+    /// running. A failure keeps the app usable and writes one log line.
+    fn init_tray(&mut self, ctx: &egui::Context) {
+        if self.tray_initialized || self.demo {
+            return;
+        }
+        self.tray_initialized = true;
+        match tray::TrayBackend::start(self.tray_tx.clone(), ctx.clone()) {
+            Ok(backend) => {
+                self.tray_backend = Some(backend);
+                self.tray.set_available(true);
+            }
+            Err(reason) => {
+                self.tray.set_available(false);
+                let log_path = self
+                    .paths
+                    .as_ref()
+                    .map(|paths| paths.base.join("launcher.log"));
+                tray::log_unavailable(log_path.as_deref(), &reason);
+            }
+        }
+    }
+
+    fn poll_tray(&mut self, ctx: &egui::Context) {
+        while let Ok(signal) = self.tray_rx.try_recv() {
+            let effects = match signal {
+                TraySignal::LeftClick => vec![self.tray.on_left_click()],
+                TraySignal::Menu(action) => self.tray.on_menu(action),
+            };
+            self.apply_tray_effects(&effects, ctx);
+        }
+    }
+
+    fn apply_tray_effects(&mut self, effects: &[TrayEffect], ctx: &egui::Context) {
+        for effect in effects {
+            match effect {
+                TrayEffect::ShowWindow => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    ctx.request_repaint();
+                }
+                TrayEffect::HideWindow => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                }
+                TrayEffect::Refresh => {
+                    self.refresh_now();
+                    self.start_launcher_check();
+                    ctx.request_repaint();
+                }
+                TrayEffect::Quit => {
+                    // The close request goes through handle_close_request:
+                    // once Quit is chosen it is allowed to close for real.
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    ctx.request_repaint();
+                }
+            }
+        }
+    }
+
+    /// Close button / Alt+F4: hide to the tray when one is running. Quit from
+    /// the tray menu, or a machine without a tray, closes normally.
+    fn handle_close_request(&mut self, ctx: &egui::Context) {
+        let close_requested = ctx.input(|input| input.viewport().close_requested());
+        if !close_requested {
+            return;
+        }
+        match self.tray.on_close_requested() {
+            CloseRequest::HideToTray => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                ctx.request_repaint();
+            }
+            // No tray, or the user chose Quit in the tray menu: let eframe
+            // close the window and exit.
+            CloseRequest::CloseNormally => {}
+        }
+    }
+
+    /// Runs before each UI pass and also while the window is hidden, so tray
+    /// clicks, close requests and background downloads keep working without
+    /// a visible window.
+    fn before_frame(&mut self, ctx: &egui::Context) {
+        self.init_tray(ctx);
+        self.poll_tray(ctx);
+        self.poll_events();
+        self.handle_close_request(ctx);
+    }
+
     /// Draw one complete frame: top bar, scrollable library, status bar and
     /// the remove confirmation when it is open. Shared by the native window
     /// and the offscreen screenshot renderer.
@@ -1321,8 +1439,17 @@ impl LauncherApp {
 }
 
 impl eframe::App for LauncherApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.before_frame(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.draw(ui);
+    }
+
+    fn on_exit(&mut self) {
+        // Drop the tray icon so it leaves the notification area at once.
+        self.tray_backend = None;
     }
 }
 

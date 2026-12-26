@@ -2,6 +2,16 @@
 
 All notable changes to opp Launcher are recorded here.
 
+## [Unreleased]
+
+### Added
+
+- **Tray icon** on Windows, drawn from the launcher's own icon: left click shows or hides the window, right click opens a menu with **Show**, **Check for updates** and **Quit**, closing the window hides it to the tray, and **Quit** exits for real. When no tray is available the window closes normally and the launcher writes one line to `launcher.log`.
+
+### Fixed
+
+- "Vendor bundled assets" workflow: it always checks out `main`, refuses to commit or push from a detached HEAD, runs with a concurrency group, and exits cleanly when there is nothing to commit. Tag pushes no longer fail.
+
 ## [0.2.0] - 2026-12-25
 
 ### Added
