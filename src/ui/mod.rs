@@ -557,11 +557,14 @@ fn draw_library(
         let notice = app
             .refresh_notice
             .as_deref()
+            .or(app.tray_notice.as_deref())
             .or(app.startup_notice.as_deref());
         if let Some(text) = notice {
             y += if compact { 14.0 } else { 18.0 };
             let bar = if app.refresh_notice.is_some() {
                 AMBER
+            } else if app.tray_notice.is_some() {
+                theme.brand
             } else {
                 DANGER
             };
@@ -1498,7 +1501,8 @@ fn paint_app_icon(ui: &Ui, rect: Rect) {
 }
 
 /// In-window preview of the tray behaviour on Windows: the tray menu
-/// (Show, Check for updates, Quit) and one line for each interaction.
+/// (Show, Check for updates, Settings, Quit) and one line for each
+/// interaction.
 fn draw_tray_preview(ui: &Ui, full: Rect, theme: &Theme) {
     let painter = ui.painter().clone();
     painter.rect_filled(
@@ -1508,7 +1512,7 @@ fn draw_tray_preview(ui: &Ui, full: Rect, theme: &Theme) {
     );
 
     let card_w = 860.0_f32.min(full.width() - 64.0);
-    let card_h = 468.0_f32.min(full.height() - 64.0);
+    let card_h = 500.0_f32.min(full.height() - 64.0);
     let card = Rect::from_center_size(full.center(), vec2(card_w, card_h));
     let radius = CornerRadius::same(theme::RADIUS_MD);
     painter.rect_filled(card, radius, theme.surface);
@@ -1544,16 +1548,17 @@ fn draw_tray_preview(ui: &Ui, full: Rect, theme: &Theme) {
     let intro_galley = wrap_lines(ui, intro, theme::font_regular(14.5), theme.muted, left_w);
     painter.galley(pos2(left, top + 74.0), intro_galley, theme.muted);
 
-    let rows: [(&str, &str); 5] = [
+    let rows: [(&str, &str); 6] = [
         ("Left click", "Show or hide the window."),
         (
             "Right click",
-            "Open the tray menu: Show, Check for updates, Quit.",
+            "Open the tray menu: Show, Check for updates, Settings, Quit.",
         ),
         (
             "Close (X)",
-            "Hide the window to the tray. The launcher keeps running.",
+            "Hide to the tray; the first hide says it is still running.",
         ),
+        ("Settings", "Show the window and open About."),
         ("Quit", "Exit for real, from the tray menu."),
         (
             "No tray",
@@ -1607,7 +1612,7 @@ fn draw_tray_preview(ui: &Ui, full: Rect, theme: &Theme) {
         pos2(menu_x, menu_top),
         vec2(
             menu_w,
-            header_h + 1.0 + 6.0 + row_h + row_h + 14.0 + row_h + 6.0,
+            header_h + 1.0 + 6.0 + row_h * 3.0 + 14.0 + row_h + 6.0,
         ),
     );
     painter.rect_filled(panel, CornerRadius::same(theme::RADIUS_SM), theme.surface2);
@@ -1674,6 +1679,17 @@ fn draw_tray_preview(ui: &Ui, full: Rect, theme: &Theme) {
         pos2(item_x + 12.0, check_rect.center().y),
         Align2::LEFT_CENTER,
         TrayAction::CheckForUpdates.label(),
+        item_font.clone(),
+        theme.text,
+    );
+    item_y += row_h;
+
+    // Settings.
+    let settings_rect = Rect::from_min_size(pos2(item_x, item_y), vec2(item_w, row_h));
+    painter.text(
+        pos2(item_x + 12.0, settings_rect.center().y),
+        Align2::LEFT_CENTER,
+        TrayAction::Settings.label(),
         item_font.clone(),
         theme.text,
     );

@@ -36,6 +36,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
+          # Full history so `git pull --rebase` later can never fail on a
+          # shallow clone.
+          fetch-depth: 0
       - name: Pull the latest main before changing it
         run: git pull --rebase origin main
       - uses: dtolnay/rust-toolchain@stable

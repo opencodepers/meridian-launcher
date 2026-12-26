@@ -145,7 +145,11 @@ mod tests {
         assert_eq!(size, 16);
         assert!(is_light(pixel(&small, 16, 8, 4)));
         // The rounded tile edge is antialiased: some pixels are partly covered.
-        assert!(small.chunks_exact(4).any(|px| px[3] > 0 && px[3] < 255));
+        assert!(small
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|px| px[3] > 0 && px[3] < 255));
         // Pixels outside the tile are fully transparent.
         assert_eq!(pixel(&small, 16, 0, 0)[3], 0);
         assert_eq!(pixel(&small, 16, 15, 15)[3], 0);

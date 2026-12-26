@@ -13,23 +13,30 @@ use crate::util;
 /// Menu item ids, shared by the Windows backend and the tests.
 pub const MENU_SHOW: &str = "tray-show";
 pub const MENU_CHECK_FOR_UPDATES: &str = "tray-check";
+pub const MENU_SETTINGS: &str = "tray-settings";
 pub const MENU_QUIT: &str = "tray-quit";
 
 /// Tooltip shown when the pointer rests on the tray icon.
 pub const TRAY_TOOLTIP: &str = "opp Launcher";
+
+/// Said once, the first time the window hides to the tray.
+pub const TRAY_STILL_RUNNING_NOTICE: &str =
+    "opp Launcher is still running in the tray. Use the tray icon to show it again or to quit.";
 
 /// Items of the tray menu, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayAction {
     Show,
     CheckForUpdates,
+    Settings,
     Quit,
 }
 
 impl TrayAction {
-    pub const ALL: [TrayAction; 3] = [
+    pub const ALL: [TrayAction; 4] = [
         TrayAction::Show,
         TrayAction::CheckForUpdates,
+        TrayAction::Settings,
         TrayAction::Quit,
     ];
 
@@ -37,6 +44,7 @@ impl TrayAction {
         match self {
             TrayAction::Show => "Show",
             TrayAction::CheckForUpdates => "Check for updates",
+            TrayAction::Settings => "Settings",
             TrayAction::Quit => "Quit",
         }
     }
@@ -45,6 +53,7 @@ impl TrayAction {
         match self {
             TrayAction::Show => MENU_SHOW,
             TrayAction::CheckForUpdates => MENU_CHECK_FOR_UPDATES,
+            TrayAction::Settings => MENU_SETTINGS,
             TrayAction::Quit => MENU_QUIT,
         }
     }
@@ -67,7 +76,9 @@ pub enum TraySignal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloseRequest {
     /// Hide the window and keep the launcher running in the tray.
-    HideToTray,
+    /// `first_time` is true only for the first hide, so the app can say
+    /// once that it is still running in the tray.
+    HideToTray { first_time: bool },
     /// Close the window and exit like a normal desktop app.
     CloseNormally,
 }
@@ -79,6 +90,8 @@ pub enum TrayEffect {
     HideWindow,
     /// Refresh the app catalog and check for a launcher update.
     Refresh,
+    /// Open the About panel (studio, data folder, launcher update).
+    OpenSettings,
     Quit,
 }
 
@@ -90,6 +103,7 @@ pub struct TrayState {
     available: bool,
     hidden: bool,
     quit_requested: bool,
+    hide_notice_shown: bool,
 }
 
 impl TrayState {
@@ -98,6 +112,7 @@ impl TrayState {
             available,
             hidden: false,
             quit_requested: false,
+            hide_notice_shown: false,
         }
     }
 
@@ -121,11 +136,14 @@ impl TrayState {
 
     /// The user closed the window. With a working tray the window hides and
     /// the launcher keeps running; without one, or after Quit, the window
-    /// closes normally. Another close request while hidden keeps it hidden.
+    /// closes normally. Another close request while hidden keeps it hidden,
+    /// and only the first hide asks for the still-running notice.
     pub fn on_close_requested(&mut self) -> CloseRequest {
         if self.available && !self.quit_requested {
             self.hidden = true;
-            CloseRequest::HideToTray
+            let first_time = !self.hide_notice_shown;
+            self.hide_notice_shown = true;
+            CloseRequest::HideToTray { first_time }
         } else {
             CloseRequest::CloseNormally
         }
@@ -144,7 +162,8 @@ impl TrayState {
     }
 
     /// Apply a tray menu action. `Check for updates` also shows the window
-    /// so the refresh is visible; `Quit` exits for real.
+    /// so the refresh is visible; `Settings` shows the window and opens the
+    /// About panel; `Quit` exits for real.
     pub fn on_menu(&mut self, action: TrayAction) -> Vec<TrayEffect> {
         match action {
             TrayAction::Show => {
@@ -154,6 +173,10 @@ impl TrayState {
             TrayAction::CheckForUpdates => {
                 self.hidden = false;
                 vec![TrayEffect::ShowWindow, TrayEffect::Refresh]
+            }
+            TrayAction::Settings => {
+                self.hidden = false;
+                vec![TrayEffect::ShowWindow, TrayEffect::OpenSettings]
             }
             TrayAction::Quit => {
                 self.quit_requested = true;
@@ -219,11 +242,14 @@ mod windows {
                 true,
                 None,
             );
+            let settings =
+                MenuItem::with_id(MENU_SETTINGS, TrayAction::Settings.label(), true, None);
             let quit = MenuItem::with_id(MENU_QUIT, TrayAction::Quit.label(), true, None);
             menu.append_items(&[
                 &show,
                 &PredefinedMenuItem::separator(),
                 &check,
+                &settings,
                 &PredefinedMenuItem::separator(),
                 &quit,
             ])
@@ -272,6 +298,15 @@ mod windows {
             Ok(Self { _icon: tray })
         }
     }
+
+    impl Drop for TrayBackend {
+        fn drop(&mut self) {
+            // Stop routing events, then let the TrayIcon field drop and
+            // remove the icon from the notification area.
+            TrayIconEvent::set_event_handler(None::<fn(TrayIconEvent)>);
+            MenuEvent::set_event_handler(None);
+        }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -303,12 +338,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tray_menu_has_show_check_and_quit() {
+    fn tray_menu_has_show_check_settings_and_quit() {
         let labels: Vec<&str> = TrayAction::ALL
             .iter()
             .map(|action| action.label())
             .collect();
-        assert_eq!(labels, ["Show", "Check for updates", "Quit"]);
+        assert_eq!(labels, ["Show", "Check for updates", "Settings", "Quit"]);
         for action in TrayAction::ALL {
             assert_eq!(TrayAction::from_menu_id(action.menu_id()), Some(action));
         }
@@ -330,17 +365,55 @@ mod tests {
     #[test]
     fn close_hides_to_tray_while_it_is_available() {
         let mut tray = TrayState::new(true);
-        assert_eq!(tray.on_close_requested(), CloseRequest::HideToTray);
+        assert_eq!(
+            tray.on_close_requested(),
+            CloseRequest::HideToTray { first_time: true }
+        );
         assert!(tray.is_hidden());
         assert!(!tray.quit_requested());
 
-        // A second close request while hidden keeps the window in the tray.
-        assert_eq!(tray.on_close_requested(), CloseRequest::HideToTray);
+        // A second close request while hidden keeps the window in the tray
+        // and does not ask for the still-running notice again.
+        assert_eq!(
+            tray.on_close_requested(),
+            CloseRequest::HideToTray { first_time: false }
+        );
         assert!(tray.is_hidden());
 
         // Show brings the window back without restarting the launcher.
         assert_eq!(tray.on_menu(TrayAction::Show), vec![TrayEffect::ShowWindow]);
         assert!(!tray.is_hidden());
+    }
+
+    #[test]
+    fn settings_shows_the_window_and_opens_the_settings_panel() {
+        let mut tray = TrayState::new(true);
+        assert_eq!(
+            tray.on_close_requested(),
+            CloseRequest::HideToTray { first_time: true }
+        );
+        assert!(tray.is_hidden());
+
+        assert_eq!(
+            tray.on_menu(TrayAction::Settings),
+            vec![TrayEffect::ShowWindow, TrayEffect::OpenSettings]
+        );
+        assert!(!tray.is_hidden());
+    }
+
+    #[test]
+    fn the_still_running_notice_is_asked_for_once() {
+        let mut tray = TrayState::new(true);
+        assert_eq!(
+            tray.on_close_requested(),
+            CloseRequest::HideToTray { first_time: true }
+        );
+        assert_eq!(tray.on_menu(TrayAction::Show), vec![TrayEffect::ShowWindow]);
+        assert_eq!(
+            tray.on_close_requested(),
+            CloseRequest::HideToTray { first_time: false }
+        );
+        assert!(TRAY_STILL_RUNNING_NOTICE.contains("still running in the tray"));
     }
 
     #[test]
@@ -354,7 +427,10 @@ mod tests {
     fn check_for_updates_shows_the_window_and_refreshes() {
         let mut tray = TrayState::new(true);
         // Hide the window first, as if the user had closed it to the tray.
-        assert_eq!(tray.on_close_requested(), CloseRequest::HideToTray);
+        assert_eq!(
+            tray.on_close_requested(),
+            CloseRequest::HideToTray { first_time: true }
+        );
         assert!(tray.is_hidden());
 
         assert_eq!(
@@ -367,7 +443,10 @@ mod tests {
     #[test]
     fn quit_really_exits_even_when_hidden() {
         let mut tray = TrayState::new(true);
-        assert_eq!(tray.on_close_requested(), CloseRequest::HideToTray);
+        assert_eq!(
+            tray.on_close_requested(),
+            CloseRequest::HideToTray { first_time: true }
+        );
 
         // Quit from the tray menu asks for a real exit, not another hide.
         assert_eq!(tray.on_menu(TrayAction::Quit), vec![TrayEffect::Quit]);

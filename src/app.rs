@@ -286,6 +286,8 @@ pub struct LauncherApp {
     pub(crate) last_checked: Option<DateTime<Utc>>,
     pub(crate) refresh_in_flight: bool,
     pub(crate) refresh_notice: Option<String>,
+    /// One-time note shown after the window first hides to the tray.
+    pub(crate) tray_notice: Option<String>,
     pub(crate) startup_notice: Option<String>,
     pub(crate) fatal_error: Option<String>,
     jobs: BTreeMap<AppId, Job>,
@@ -334,6 +336,7 @@ impl LauncherApp {
             last_checked: None,
             refresh_in_flight: false,
             refresh_notice: None,
+            tray_notice: None,
             startup_notice: None,
             fatal_error: None,
             jobs: BTreeMap::new(),
@@ -467,6 +470,7 @@ impl LauncherApp {
             last_checked: Some(checked_at),
             refresh_in_flight: false,
             refresh_notice: None,
+            tray_notice: None,
             startup_notice: None,
             fatal_error: None,
             jobs: BTreeMap::new(),
@@ -1358,14 +1362,31 @@ impl LauncherApp {
                     self.start_launcher_check();
                     ctx.request_repaint();
                 }
+                TrayEffect::OpenSettings => {
+                    self.pending_remove = None;
+                    self.about_open = true;
+                    ctx.request_repaint();
+                }
                 TrayEffect::Quit => {
-                    // The close request goes through handle_close_request:
-                    // once Quit is chosen it is allowed to close for real.
+                    // Remove the tray icon before the event loop exits, then
+                    // let the close request through to eframe.
+                    self.tray_backend = None;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     ctx.request_repaint();
                 }
             }
         }
+    }
+
+    /// Hide the window in the tray without closing the launcher. The first
+    /// hide leaves a one-time note that the launcher is still running.
+    fn hide_to_tray(&mut self, ctx: &egui::Context, first_time: bool) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        if first_time {
+            self.tray_notice = Some(tray::TRAY_STILL_RUNNING_NOTICE.to_string());
+        }
+        ctx.request_repaint();
     }
 
     /// Close button / Alt+F4: hide to the tray when one is running. Quit from
@@ -1376,11 +1397,7 @@ impl LauncherApp {
             return;
         }
         match self.tray.on_close_requested() {
-            CloseRequest::HideToTray => {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                ctx.request_repaint();
-            }
+            CloseRequest::HideToTray { first_time } => self.hide_to_tray(ctx, first_time),
             // No tray, or the user chose Quit in the tray menu: let eframe
             // close the window and exit.
             CloseRequest::CloseNormally => {}
@@ -1457,4 +1474,103 @@ fn parse_time(text: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(text)
         .expect("fixed timestamp is valid")
         .with_timezone(&Utc)
+}
+
+#[cfg(test)]
+mod tray_tests {
+    use super::*;
+    use crate::tray::TrayAction;
+
+    /// Demo app with a working tray state but no real tray backend, so tests
+    /// never touch the notification area.
+    fn demo_with_tray() -> LauncherApp {
+        let mut app = LauncherApp::demo(ThemeMode::Dark, ViewMode::Grid);
+        app.tray = TrayState::new(true);
+        app
+    }
+
+    fn send(app: &mut LauncherApp, ctx: &egui::Context, signal: TraySignal) {
+        app.tray_tx.send(signal).expect("tray channel is open");
+        app.poll_tray(ctx);
+    }
+
+    #[test]
+    fn first_close_hides_to_tray_and_says_it_is_still_running() {
+        let mut app = demo_with_tray();
+        let ctx = egui::Context::default();
+        assert!(matches!(
+            app.tray.on_close_requested(),
+            CloseRequest::HideToTray { first_time: true }
+        ));
+        app.hide_to_tray(&ctx, true);
+        assert!(app.tray.is_hidden());
+        assert!(!app.tray.quit_requested());
+        assert_eq!(
+            app.tray_notice.as_deref(),
+            Some(tray::TRAY_STILL_RUNNING_NOTICE)
+        );
+    }
+
+    #[test]
+    fn later_close_does_not_repeat_the_still_running_notice() {
+        let mut app = demo_with_tray();
+        let ctx = egui::Context::default();
+        // First hide, then the user brings the window back and has seen the note.
+        let _ = app.tray.on_close_requested();
+        app.hide_to_tray(&ctx, true);
+        send(&mut app, &ctx, TraySignal::Menu(TrayAction::Show));
+        assert!(!app.tray.is_hidden());
+        app.tray_notice = None;
+
+        let request = app.tray.on_close_requested();
+        assert_eq!(request, CloseRequest::HideToTray { first_time: false });
+        if let CloseRequest::HideToTray { first_time } = request {
+            app.hide_to_tray(&ctx, first_time);
+        }
+        assert!(app.tray.is_hidden());
+        assert!(app.tray_notice.is_none());
+    }
+
+    #[test]
+    fn left_click_toggles_the_window_through_the_app() {
+        let mut app = demo_with_tray();
+        let ctx = egui::Context::default();
+        let _ = app.tray.on_close_requested();
+        app.hide_to_tray(&ctx, true);
+        assert!(app.tray.is_hidden());
+
+        send(&mut app, &ctx, TraySignal::LeftClick);
+        assert!(!app.tray.is_hidden());
+
+        send(&mut app, &ctx, TraySignal::LeftClick);
+        assert!(app.tray.is_hidden());
+    }
+
+    #[test]
+    fn tray_menu_actions_drive_window_state_without_a_real_tray() {
+        let mut app = demo_with_tray();
+        let ctx = egui::Context::default();
+        assert!(app.tray_backend.is_none());
+
+        let _ = app.tray.on_close_requested();
+        app.hide_to_tray(&ctx, true);
+
+        send(&mut app, &ctx, TraySignal::Menu(TrayAction::Show));
+        assert!(!app.tray.is_hidden());
+
+        send(
+            &mut app,
+            &ctx,
+            TraySignal::Menu(TrayAction::CheckForUpdates),
+        );
+        assert!(!app.tray.is_hidden());
+
+        send(&mut app, &ctx, TraySignal::Menu(TrayAction::Settings));
+        assert!(!app.tray.is_hidden());
+        assert!(app.about_open);
+
+        send(&mut app, &ctx, TraySignal::Menu(TrayAction::Quit));
+        assert!(app.tray.quit_requested());
+        assert!(app.tray_backend.is_none());
+    }
 }

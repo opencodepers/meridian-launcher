@@ -6,7 +6,7 @@ All notable changes to opp Launcher are recorded here.
 
 ### Added
 
-- **Tray icon** on Windows, drawn from the launcher's own icon: left click shows or hides the window, right click opens a menu with **Show**, **Check for updates** and **Quit**, closing the window hides it to the tray, and **Quit** exits for real. When no tray is available the window closes normally and the launcher writes one line to `launcher.log`.
+- **Tray icon** on Windows, drawn from the launcher's own icon: left click shows or hides the window, right click opens a menu with **Show**, **Check for updates**, **Settings** and **Quit**, closing the window hides it to the tray, the first hide says once that the launcher is still running in the tray, **Settings** shows the window and opens About, and **Quit** removes the tray icon and exits for real. When no tray is available the window closes normally and the launcher writes one line to `launcher.log`.
 
 ### Fixed
 
