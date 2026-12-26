@@ -5,6 +5,8 @@ pub mod install;
 pub mod motion;
 pub mod net;
 pub mod self_update;
+pub mod settings;
+pub mod startup;
 pub mod state;
 pub mod theme;
 pub mod tray;

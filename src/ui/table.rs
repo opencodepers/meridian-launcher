@@ -2,6 +2,7 @@ use eframe::egui::{self, pos2, vec2, Align2, CornerRadius, Rect, Sense, Stroke, 
 
 use crate::app::{AppView, LauncherApp, UiAction};
 use crate::catalog::ALL_APPS;
+use crate::settings::Density;
 use crate::theme::{self, Theme, DANGER};
 use crate::version::Version;
 
@@ -26,6 +27,11 @@ pub fn draw_table(
         .map(|&app_id| app.app_view(app_id))
         .collect();
 
+    // Density: Compact rows are shorter so all three apps fit in less space.
+    let dense = app.density() == Density::Compact;
+    let header_height = if dense { 38.0 } else { HEADER_HEIGHT };
+    let row_height = if dense { 58.0 } else { ROW_HEIGHT };
+
     let compact = width < 920.0;
     let pad_x = if compact { 16.0 } else { 20.0 };
     let column_gap = if compact { 10.0 } else { 16.0 };
@@ -48,15 +54,15 @@ pub fn draw_table(
     let x_status = x_latest + version_width + column_gap;
     let x_action = x_status + status_width + column_gap;
 
-    let rows_height = ROW_HEIGHT * views.len() as f32;
-    let container = Rect::from_min_size(pos2(left, top), vec2(width, HEADER_HEIGHT + rows_height));
+    let rows_height = row_height * views.len() as f32;
+    let container = Rect::from_min_size(pos2(left, top), vec2(width, header_height + rows_height));
     let radius = CornerRadius::same(theme::RADIUS_MD);
     let painter = ui.painter().clone();
 
     // One flat panel with a hairline border; rows are divided by 1px lines.
     painter.rect_filled(container, radius, theme.surface);
 
-    let header_center = top + HEADER_HEIGHT / 2.0;
+    let header_center = top + header_height / 2.0;
     theme::label(
         ui,
         "App",
@@ -95,7 +101,7 @@ pub fn draw_table(
     theme::hairline_h(
         ui,
         left + 1.0,
-        top + HEADER_HEIGHT - 1.0,
+        top + header_height - 1.0,
         width - 2.0,
         theme.line_strong,
     );
@@ -111,30 +117,34 @@ pub fn draw_table(
             ui,
             gutter_x.round(),
             top + 1.0,
-            HEADER_HEIGHT + rows_height - 2.0,
+            header_height + rows_height - 2.0,
             theme.line,
         );
     }
 
+    let name_y = if dense { 21.0 } else { 27.0 };
+    let desc_y = if dense { 39.0 } else { 47.0 };
+    let square_y = if dense { 16.0 } else { 22.0 };
+
     for (index, view) in views.iter().enumerate() {
-        let row_top = top + HEADER_HEIGHT + index as f32 * ROW_HEIGHT;
+        let row_top = top + header_height + index as f32 * row_height;
         if index + 1 < views.len() {
             theme::hairline_h(
                 ui,
                 left + 1.0,
-                row_top + ROW_HEIGHT - 1.0,
+                row_top + row_height - 1.0,
                 width - 2.0,
                 theme.line,
             );
         }
 
         let accent = theme.accent(view.app);
-        let center_y = row_top + ROW_HEIGHT / 2.0;
+        let center_y = row_top + row_height / 2.0;
 
         // App: colour square, name, one-line description underneath.
-        theme::square(ui, pos2(x_app, row_top + 22.0), 10.0, accent);
+        theme::square(ui, pos2(x_app, row_top + square_y), 10.0, accent);
         painter.text(
-            pos2(x_app + 20.0, row_top + 27.0),
+            pos2(x_app + 20.0, row_top + name_y),
             Align2::LEFT_CENTER,
             view.app.name(),
             theme::font_semibold(17.0),
@@ -149,7 +159,7 @@ pub fn draw_table(
             description_width,
         );
         painter.text(
-            pos2(x_app + 20.0, row_top + 47.0),
+            pos2(x_app + 20.0, row_top + desc_y),
             Align2::LEFT_CENTER,
             &shown_description,
             theme::font_regular(12.5),
@@ -157,8 +167,8 @@ pub fn draw_table(
         );
         if shown_description != description {
             let hit = Rect::from_min_max(
-                pos2(x_app + 20.0, row_top + 38.0),
-                pos2(x_app + 20.0 + description_width, row_top + 56.0),
+                pos2(x_app + 20.0, row_top + desc_y - 9.0),
+                pos2(x_app + 20.0 + description_width, row_top + desc_y + 9.0),
             );
             let response = ui.interact(
                 hit,
@@ -192,9 +202,9 @@ pub fn draw_table(
         let status = view.status(theme);
         let has_progress = status.progress.is_some();
         let tag_y = if has_progress {
-            row_top + 26.0
+            row_top + if dense { 20.0 } else { 26.0 }
         } else {
-            row_top + 27.0
+            row_top + name_y
         };
         theme::square(ui, pos2(x_status, tag_y - 3.5), 7.0, status.square);
         theme::paint_status_text(
@@ -206,9 +216,9 @@ pub fn draw_table(
         );
 
         let line_y = if has_progress {
-            row_top + 46.0
+            row_top + if dense { 38.0 } else { 46.0 }
         } else {
-            row_top + 49.0
+            row_top + if dense { 40.0 } else { 49.0 }
         };
         let line = crate::util::one_line(&status.line);
         let max_line_width = (status_width - 2.0).max(20.0);
@@ -236,14 +246,15 @@ pub fn draw_table(
         }
         if let Some(fraction) = status.progress {
             let bar_width = (status_width * 0.62).clamp(60.0, 180.0);
-            let bar = Rect::from_min_size(pos2(x_status, row_top + 58.0), vec2(bar_width, 3.0));
+            let bar_y = if dense { 47.0 } else { 58.0 };
+            let bar = Rect::from_min_size(pos2(x_status, row_top + bar_y), vec2(bar_width, 3.0));
             progress_bar(ui, bar, fraction, accent, theme);
         }
 
         // Action buttons, right aligned in the last column.
         let buttons_width = action_buttons_width(ui, view);
         let start_x = x_action + action_width - buttons_width;
-        let button_y = row_top + (ROW_HEIGHT - ButtonSize::Small.height()) / 2.0;
+        let button_y = row_top + (row_height - ButtonSize::Small.height()) / 2.0;
         draw_actions_left(ui, start_x, button_y, view, theme, actions, "table-action");
     }
 
@@ -254,7 +265,7 @@ pub fn draw_table(
         egui::StrokeKind::Inside,
     );
 
-    HEADER_HEIGHT + rows_height
+    header_height + rows_height
 }
 
 fn draw_version_cell(

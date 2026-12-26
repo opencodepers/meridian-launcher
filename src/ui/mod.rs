@@ -1,4 +1,5 @@
 pub mod grid;
+pub mod settings;
 pub mod table;
 pub mod widgets;
 
@@ -306,6 +307,8 @@ pub fn draw_launcher(ui: &mut Ui, app: &LauncherApp, theme: &Theme, actions: &mu
 
     if let Some(fatal) = &app.fatal_error {
         draw_fatal(ui, content_rect, fatal, theme);
+    } else if app.settings_open {
+        settings::draw_settings(ui, content_rect, app, theme, actions);
     } else {
         draw_library(ui, content_rect, app, theme, actions);
     }
@@ -316,6 +319,8 @@ pub fn draw_launcher(ui: &mut Ui, app: &LauncherApp, theme: &Theme, actions: &mu
         draw_remove_modal(ui, full, app_id, app, theme, actions);
     } else if app.about_open {
         draw_about_modal(ui, full, app, theme, actions);
+    } else if app.clear_downloads_prompt.is_some() {
+        draw_clear_downloads_modal(ui, full, app, theme, actions);
     }
 
     if app.tray_preview_menu {
@@ -385,10 +390,40 @@ fn draw_top_bar(
     // is centred with its 2px lip, so leave DETENT_LIP extra in the height.
     let button_y = (center_y - (TBTN_HEIGHT + DETENT_LIP) / 2.0).round();
 
+    // Settings gear, far right. Ctrl+comma opens the same screen.
+    let gear_size = 32.0;
+    let gear_rect = Rect::from_min_size(
+        pos2(content_right - gear_size, button_y),
+        vec2(gear_size, gear_size),
+    );
+    let gear_response = icon_button_at(ui, gear_rect, "top-settings", "gear", true, theme);
+    if app.settings_open {
+        // Active state: a crisp 2px underline on the gear face.
+        theme::fill(
+            ui,
+            Rect::from_min_size(
+                pos2(gear_rect.min.x + 8.0, gear_rect.center().y + 9.0),
+                vec2(gear_size - 16.0, 2.0),
+            ),
+            theme.text,
+        );
+    }
+    if gear_response.hovered() {
+        let tip = if app.settings_open {
+            "Close Settings (Esc)"
+        } else {
+            "Settings (Ctrl+,)"
+        };
+        queue_tooltip(ui, gear_rect, tip);
+    }
+    if gear_response.clicked() {
+        actions.push(UiAction::ToggleSettings);
+    }
+
     let theme_label = "Light / Dark";
     let theme_width = tbtn_width(ui, theme_label);
     let theme_rect = Rect::from_min_size(
-        pos2(content_right - theme_width, button_y),
+        pos2(gear_rect.left() - 8.0 - theme_width, button_y),
         vec2(theme_width, TBTN_HEIGHT),
     );
     let theme_response = tbtn_at(ui, theme_rect, "top-theme", theme_label, true, theme);
@@ -1471,6 +1506,219 @@ fn draw_about_modal(
 }
 
 // ---------------------------------------------------------------------------
+// Clear downloads confirmation (asks once before anything is deleted)
+// ---------------------------------------------------------------------------
+
+fn draw_clear_downloads_modal(
+    ui: &mut Ui,
+    full: Rect,
+    app: &LauncherApp,
+    theme: &Theme,
+    actions: &mut Vec<UiAction>,
+) {
+    let Some(prompt) = app.clear_downloads_prompt.clone() else {
+        return;
+    };
+    let ctx = ui.ctx().clone();
+    egui::Area::new(Id::unique("clear-downloads-area"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(full.min)
+        .show(&ctx, |ui| {
+            let (scrim_rect, _) = ui.allocate_exact_size(full.size(), Sense::click());
+            let painter = ui.painter().clone();
+            painter.rect_filled(full, 0.0, theme.scrim());
+
+            let dialog_width = 500.0_f32.min(full.width() - 40.0);
+            let dialog_height = 300.0;
+            let dialog = Rect::from_center_size(full.center(), vec2(dialog_width, dialog_height));
+            let radius = CornerRadius::same(theme::RADIUS_MD);
+            painter.rect_filled(dialog, radius, theme.surface);
+            painter.rect_stroke(
+                dialog,
+                radius,
+                Stroke::new(1.0, theme.line_strong),
+                egui::StrokeKind::Inside,
+            );
+
+            // Amber bar at the left edge, like the site alert block.
+            theme::fill(
+                ui,
+                Rect::from_min_size(
+                    pos2(dialog.min.x + 8.0, dialog.min.y + 26.0),
+                    vec2(4.0, 36.0),
+                ),
+                AMBER,
+            );
+
+            let pad = 28.0;
+            let left = dialog.min.x + pad;
+            let content_width = dialog.width() - 2.0 * pad;
+
+            theme::label(
+                ui,
+                "Storage · Downloads",
+                pos2(left, dialog.min.y + 26.0),
+                theme.faint,
+                Align2::LEFT_CENTER,
+            );
+            painter.text(
+                pos2(left, dialog.min.y + 56.0),
+                Align2::LEFT_CENTER,
+                "Clear downloads?",
+                theme::font_semibold(25.0),
+                theme.text,
+            );
+
+            let body = if prompt.files == 0 {
+                "The downloads folder is empty. Nothing will be deleted.".to_string()
+            } else if prompt.files == 1 {
+                format!(
+                    "This deletes 1 file ({}) from the downloads folder. Installed apps and settings are not touched.",
+                    util::format_bytes(prompt.bytes)
+                )
+            } else {
+                format!(
+                    "This deletes {} files ({}) from the downloads folder. Installed apps and settings are not touched.",
+                    prompt.files,
+                    util::format_bytes(prompt.bytes)
+                )
+            };
+            let body_galley = wrap_lines(
+                ui,
+                &body,
+                theme::font_regular(14.5),
+                theme.muted,
+                content_width,
+            );
+            painter.galley(
+                pos2(left, dialog.min.y + 82.0),
+                body_galley,
+                theme.muted,
+            );
+
+            // Folder box: quiet bg, hairline, mono path clipped with ellipsis.
+            let folder_rect = Rect::from_min_size(
+                pos2(left, dialog.min.y + 148.0),
+                vec2(content_width, 42.0),
+            );
+            theme::fill(ui, folder_rect, theme.bg);
+            theme::stroke_rounded(ui, folder_rect, theme::RADIUS_SM, theme.line, 1.0);
+            theme::label(
+                ui,
+                "Folder",
+                pos2(folder_rect.min.x + 12.0, folder_rect.center().y),
+                theme.faint,
+                Align2::LEFT_CENTER,
+            );
+            let folder_text_x =
+                folder_rect.min.x + 12.0 + theme::label_width(ui, "Folder") + 12.0;
+            let folder_max = folder_rect.max.x - 12.0 - folder_text_x;
+            let folder_shown = theme::ellipsize(
+                ui,
+                &prompt.folder,
+                &theme::font_mono(11.5),
+                folder_max.max(40.0),
+            );
+            painter.text(
+                pos2(folder_rect.max.x - 12.0, folder_rect.center().y),
+                Align2::RIGHT_CENTER,
+                &folder_shown,
+                theme::font_mono(11.5),
+                theme.text,
+            );
+            if folder_shown != prompt.folder {
+                let response = ui.interact(
+                    folder_rect,
+                    ui.scope_id().with("clear-downloads-folder"),
+                    Sense::hover(),
+                );
+                if response.hovered() {
+                    queue_tooltip(ui, folder_rect, prompt.folder.clone());
+                }
+            }
+
+            // Icon button close, top-right.
+            let close_rect = Rect::from_min_size(
+                pos2(dialog.max.x - 16.0 - 34.0, dialog.min.y + 16.0),
+                vec2(34.0, 34.0),
+            );
+            let close_response = icon_button_at(
+                ui,
+                close_rect,
+                "clear-downloads-close",
+                "×",
+                true,
+                theme,
+            );
+            if close_response.hovered() {
+                queue_tooltip(ui, close_rect, "Cancel");
+            }
+            if close_response.clicked() {
+                actions.push(UiAction::CancelClearDownloads);
+            }
+
+            // Footer: hairline divider, then ghost Cancel and primary Clear downloads.
+            let clear_label = "Clear downloads";
+            let clear_w = button_width(ui, clear_label, ButtonSize::Regular);
+            let cancel_w = button_width(ui, "Cancel", ButtonSize::Regular);
+            let button_y = dialog.max.y - 20.0 - ButtonSize::Regular.height();
+            theme::hairline_h(
+                ui,
+                dialog.min.x + 1.0,
+                button_y - 14.0,
+                dialog.width() - 2.0,
+                theme.line,
+            );
+            let clear_rect = Rect::from_min_size(
+                pos2(dialog.max.x - 20.0 - clear_w, button_y),
+                vec2(clear_w, ButtonSize::Regular.height()),
+            );
+            let cancel_rect = Rect::from_min_size(
+                pos2(clear_rect.left() - 8.0 - cancel_w, button_y),
+                vec2(cancel_w, ButtonSize::Regular.height()),
+            );
+            let cancel_response = button_at(
+                ui,
+                cancel_rect,
+                "clear-downloads-cancel",
+                "Cancel",
+                ButtonKind::Ghost,
+                ButtonSize::Regular,
+                true,
+                theme,
+            );
+            if cancel_response.clicked() {
+                actions.push(UiAction::CancelClearDownloads);
+            }
+            let clear_response = button_at(
+                ui,
+                clear_rect,
+                "clear-downloads-confirm",
+                clear_label,
+                ButtonKind::Primary,
+                ButtonSize::Regular,
+                true,
+                theme,
+            );
+            if clear_response.clicked() {
+                actions.push(UiAction::ConfirmClearDownloads);
+            }
+
+            let pointer_clicked_outside = ui.input(|input| {
+                input.pointer.primary_clicked()
+                    && input
+                        .pointer
+                        .interact_pos()
+                        .map(|pos| scrim_rect.contains(pos) && !dialog.contains(pos))
+                        .unwrap_or(false)
+            });
+            if pointer_clicked_outside || ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                actions.push(UiAction::CancelClearDownloads);
+            }
+        });
+}
+
+// ---------------------------------------------------------------------------
 // Tray preview (demo/screenshot only: the real tray menu is a native Windows
 // popup and the notification area is drawn by Windows, not by the launcher)
 // ---------------------------------------------------------------------------
@@ -1558,7 +1806,7 @@ fn draw_tray_preview(ui: &Ui, full: Rect, theme: &Theme) {
             "Close (X)",
             "Hide to the tray; the first hide says it is still running.",
         ),
-        ("Settings", "Show the window and open About."),
+        ("Settings", "Show the window and open the Settings screen."),
         ("Quit", "Exit for real, from the tray menu."),
         (
             "No tray",

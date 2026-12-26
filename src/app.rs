@@ -15,6 +15,8 @@ use crate::install::{
 };
 use crate::net;
 use crate::self_update::{self, LauncherReleaseCache, LauncherUpdate, SelfUpdateError};
+use crate::settings::{Density, LastCheck, Settings, ThemeChoice};
+use crate::startup::{self, Platform, StartupOutcome};
 use crate::state::{self, CatalogSummary, InstallState};
 use crate::theme::{Theme, ThemeMode, AMBER, DANGER, SUCCESS};
 use crate::tray::{self, CloseRequest, TrayEffect, TraySignal, TrayState};
@@ -23,8 +25,54 @@ use crate::update_all::{UpdateAllReport, UpdateAllRun};
 use crate::util;
 use crate::version::Version;
 
-/// Automatic release check interval while the window stays open.
+/// Default automatic release check interval while the window stays open.
+/// The Settings screen saves a chosen interval in `settings.json`.
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
+
+/// Color tone for the one-line note at the top of the Settings screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoticeTone {
+    Info,
+    Success,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SettingsNotice {
+    pub text: String,
+    pub tone: NoticeTone,
+}
+
+impl SettingsNotice {
+    fn info(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tone: NoticeTone::Info,
+        }
+    }
+
+    fn success(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tone: NoticeTone::Success,
+        }
+    }
+
+    fn error(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tone: NoticeTone::Error,
+        }
+    }
+}
+
+/// The Clear downloads confirmation: one prompt before files are deleted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClearDownloadsPrompt {
+    pub folder: String,
+    pub files: usize,
+    pub bytes: u64,
+}
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ReleaseSlot {
@@ -169,6 +217,23 @@ pub enum UiAction {
     ConfirmRemove,
     OpenAbout,
     CloseAbout,
+    /// Gear button, tray Settings, or Ctrl+comma.
+    ToggleSettings,
+    CloseSettings,
+    CheckLauncherNow,
+    SetAutoCheck(bool),
+    SetCheckInterval(u32),
+    SetHideOnClose(bool),
+    SetStartMinimized(bool),
+    SetShowTrayIcon(bool),
+    SetStartupEnabled(bool),
+    SetThemeChoice(ThemeChoice),
+    SetDensity(Density),
+    OpenDataFolder,
+    AskClearDownloads,
+    CancelClearDownloads,
+    ConfirmClearDownloads,
+    QuitLauncher,
 }
 
 /// Read-only snapshot of one app for drawing a card or table row.
@@ -298,19 +363,26 @@ pub struct LauncherApp {
     launcher_job: Option<LauncherJob>,
     pub(crate) launcher_notice: Option<String>,
     pub(crate) launcher_staged: bool,
-    launcher_check_in_flight: bool,
+    pub(crate) launcher_check_in_flight: bool,
     launcher_cache: Option<LauncherReleaseCache>,
     pub(crate) pending_remove: Option<AppId>,
     pub(crate) about_open: bool,
+    pub(crate) settings_open: bool,
+    pub(crate) settings: Settings,
+    pub(crate) settings_notice: Option<SettingsNotice>,
+    pub(crate) clear_downloads_prompt: Option<ClearDownloadsPrompt>,
     pub(crate) view: ViewMode,
-    pub(crate) theme_mode: ThemeMode,
     tx: Sender<WorkerEvent>,
     rx: Receiver<WorkerEvent>,
     job_counter: u64,
     next_auto_refresh: Instant,
+    next_launcher_check: Instant,
     network_enabled: bool,
     demo_now: Option<DateTime<Utc>>,
-    demo: bool,
+    pub(crate) demo: bool,
+    /// Saved setting: open with the window hidden in the tray, or the
+    /// `--minimized` start argument. Applied once the tray is ready.
+    start_minimized_pending: bool,
     tray: TrayState,
     tray_backend: Option<tray::TrayBackend>,
     tray_tx: Sender<TraySignal>,
@@ -327,6 +399,7 @@ impl LauncherApp {
         let ctx = cc.egui_ctx.clone();
         let (tx, rx) = mpsc::channel();
         let (tray_tx, tray_rx) = mpsc::channel();
+        let default_interval = Settings::default().interval();
         let mut app = Self {
             ctx,
             paths: None,
@@ -351,15 +424,20 @@ impl LauncherApp {
             launcher_cache: None,
             pending_remove: None,
             about_open: false,
+            settings_open: false,
+            settings: Settings::default(),
+            settings_notice: None,
+            clear_downloads_prompt: None,
             view: ViewMode::Grid,
-            theme_mode: ThemeMode::Dark,
             tx,
             rx,
             job_counter: 0,
-            next_auto_refresh: Instant::now() + CHECK_INTERVAL,
+            next_auto_refresh: Instant::now() + default_interval,
+            next_launcher_check: Instant::now() + default_interval,
             network_enabled: true,
             demo_now: None,
             demo: false,
+            start_minimized_pending: false,
             tray: TrayState::new(false),
             tray_backend: None,
             tray_tx,
@@ -371,6 +449,17 @@ impl LauncherApp {
         match AppPaths::discover() {
             Ok(paths) => {
                 app.paths = Some(paths.clone());
+                let (loaded, problem) = Settings::load_checked(&paths.settings_path);
+                app.settings = loaded;
+                if let Some(problem) = problem {
+                    app.settings_notice = Some(SettingsNotice::error(problem));
+                }
+                app.tray.set_hide_on_close(app.settings.tray.hide_on_close);
+                let interval = app.settings.interval();
+                app.next_auto_refresh = Instant::now() + interval;
+                app.next_launcher_check = Instant::now() + interval;
+                app.start_minimized_pending = app.settings.tray.start_minimized || args_minimized();
+                app.sync_startup_entry();
                 app.cache = CatalogCache::load(&paths.cache_path);
                 app.last_checked = app.cache.last_checked;
                 for app_id in ALL_APPS {
@@ -397,7 +486,13 @@ impl LauncherApp {
                     }
                 }
                 app.refresh_now();
-                if self_update::should_check_at_start(app.launcher_cache.as_ref(), Utc::now()) {
+                if app.settings.updates.auto_check
+                    && self_update::should_check_within(
+                        app.launcher_cache.as_ref(),
+                        Utc::now(),
+                        interval,
+                    )
+                {
                     app.start_launcher_check();
                 }
             }
@@ -461,6 +556,22 @@ impl LauncherApp {
         }
         cache.last_checked = Some(checked_at);
 
+        // Demo settings: the saved preferences a real user would have, with
+        // a Windows startup command saved so the whole Settings screen shows.
+        let mut settings = Settings::default();
+        settings.appearance.theme = match theme_mode {
+            ThemeMode::Dark => ThemeChoice::Dark,
+            ThemeMode::Light => ThemeChoice::Light,
+        };
+        settings.updates.last_check = Some(LastCheck {
+            at: checked_at,
+            result: format!("Up to date ({})", Self::current_launcher_version().tag()),
+            ok: true,
+        });
+        settings.startup.enabled = true;
+        settings.startup.command = Some(startup::startup_command(&demo_exe_path(), false));
+        let default_interval = Settings::default().interval();
+
         Self {
             ctx: egui::Context::default(),
             paths: Some(paths),
@@ -485,15 +596,20 @@ impl LauncherApp {
             launcher_cache: None,
             pending_remove: None,
             about_open: false,
+            settings_open: false,
+            settings,
+            settings_notice: None,
+            clear_downloads_prompt: None,
             view,
-            theme_mode,
             tx,
             rx,
             job_counter: 0,
-            next_auto_refresh: Instant::now() + CHECK_INTERVAL,
+            next_auto_refresh: Instant::now() + default_interval,
+            next_launcher_check: Instant::now() + default_interval,
             network_enabled: false,
             demo_now: Some(demo_now),
             demo: true,
+            start_minimized_pending: false,
             tray: TrayState::new(false),
             tray_backend: None,
             tray_tx,
@@ -618,7 +734,29 @@ impl LauncherApp {
         self.about_open = open;
         if open {
             self.pending_remove = None;
+            self.settings_open = false;
         }
+    }
+
+    /// Screenshot helper: show or hide the Settings screen.
+    pub fn demo_set_settings_open(&mut self, open: bool) {
+        self.settings_open = open;
+        self.about_open = false;
+        self.pending_remove = None;
+        self.clear_downloads_prompt = None;
+        self.settings_notice = None;
+    }
+
+    /// Screenshot helper: show the Clear downloads confirmation.
+    pub fn demo_set_clear_downloads_prompt(&mut self, open: bool) {
+        self.settings_open = true;
+        self.about_open = false;
+        self.pending_remove = None;
+        self.clear_downloads_prompt = open.then(|| ClearDownloadsPrompt {
+            folder: r"C:\Users\Skyray\AppData\Local\opencode\cache\downloads".to_string(),
+            files: 2,
+            bytes: 18_400_000,
+        });
     }
 
     /// Screenshot helper: hide the first-run refresh notice.
@@ -630,8 +768,40 @@ impl LauncherApp {
         self.demo_now.unwrap_or_else(Utc::now)
     }
 
+    /// Theme actually drawn: Dark, Light, or the system choice resolved to
+    /// one of them.
+    pub(crate) fn resolved_theme_mode(&self) -> ThemeMode {
+        match self.settings.appearance.theme {
+            ThemeChoice::Dark => ThemeMode::Dark,
+            ThemeChoice::Light => ThemeMode::Light,
+            ThemeChoice::System => match self.ctx.system_theme() {
+                Some(egui::Theme::Light) => ThemeMode::Light,
+                _ => ThemeMode::Dark,
+            },
+        }
+    }
+
     pub(crate) fn theme(&self) -> Theme {
-        Theme::from_mode(self.theme_mode)
+        Theme::from_mode(self.resolved_theme_mode())
+    }
+
+    pub(crate) fn density(&self) -> Density {
+        self.settings.appearance.density
+    }
+
+    /// True when tray rows can work: a running tray backend, or demo mode.
+    pub(crate) fn tray_supported(&self) -> bool {
+        self.demo || self.tray.is_available()
+    }
+
+    /// The startup platform: Windows in demo mode so screenshots show the
+    /// real Windows row; the real platform everything else.
+    pub(crate) fn startup_platform(&self) -> Platform {
+        if self.demo {
+            Platform::Windows
+        } else {
+            startup::current_platform()
+        }
     }
 
     pub(crate) fn summary(&self) -> CatalogSummary {
@@ -694,20 +864,37 @@ impl LauncherApp {
                 } => self.handle_refresh_done(results, finished_at),
                 WorkerEvent::LauncherCheckDone { result, checked_at } => {
                     self.launcher_check_in_flight = false;
-                    if let Ok(raw) = result {
-                        let cache = LauncherReleaseCache {
-                            checked_at,
-                            raw: raw.clone(),
-                        };
-                        if let Some(paths) = self.paths.clone() {
-                            if !self.demo {
-                                let _ = cache.save(&paths.cache_dir.join("launcher-release.json"));
+                    self.next_launcher_check = Instant::now() + self.settings.interval();
+                    match result {
+                        Ok(raw) => {
+                            let cache = LauncherReleaseCache {
+                                checked_at,
+                                raw: raw.clone(),
+                            };
+                            if let Some(paths) = self.paths.clone() {
+                                if !self.demo {
+                                    let _ =
+                                        cache.save(&paths.cache_dir.join("launcher-release.json"));
+                                }
                             }
+                            self.launcher_cache = Some(cache);
+                            self.apply_launcher_raw(&raw);
+                            let current = Self::current_launcher_version();
+                            let result_text = match &self.launcher_update {
+                                Some(update) => {
+                                    format!("Update available: {}", update.label())
+                                }
+                                None => format!("Up to date ({})", current.tag()),
+                            };
+                            self.record_launcher_check(checked_at, result_text, true);
                         }
-                        self.launcher_cache = Some(cache);
-                        self.apply_launcher_raw(&raw);
+                        // A failed check never interrupts work; it is recorded
+                        // for the Updates section in Settings.
+                        Err(err) => {
+                            let text = format!("Check failed: {}", util::one_line(&err));
+                            self.record_launcher_check(checked_at, text, false);
+                        }
                     }
-                    // Errors stay quiet: a failed check never interrupts work.
                 }
                 WorkerEvent::LauncherProgress { downloaded, total } => {
                     if let Some(job) = self.launcher_job.as_mut() {
@@ -811,7 +998,18 @@ impl LauncherApp {
         }
     }
 
-    /// Quiet self-update check. Never shows a network error.
+    /// Record the last launcher check in `settings.json` so the Settings
+    /// screen shows the time and result now and after a restart.
+    fn record_launcher_check(&mut self, at: DateTime<Utc>, result: String, ok: bool) {
+        if self.demo {
+            return;
+        }
+        self.settings.updates.last_check = Some(LastCheck { at, result, ok });
+        self.save_settings();
+    }
+
+    /// Quiet self-update check. A network error is recorded but never shown
+    /// as a popup or notice; the Updates section in Settings says it failed.
     fn start_launcher_check(&mut self) {
         if self.launcher_check_in_flight
             || self.demo
@@ -821,6 +1019,7 @@ impl LauncherApp {
             return;
         }
         self.launcher_check_in_flight = true;
+        self.next_launcher_check = Instant::now() + self.settings.interval();
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
@@ -1061,7 +1260,7 @@ impl LauncherApp {
         }
         self.refresh_in_flight = true;
         self.refresh_notice = None;
-        self.next_auto_refresh = Instant::now() + CHECK_INTERVAL;
+        self.next_auto_refresh = Instant::now() + self.settings.interval();
 
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
@@ -1273,11 +1472,268 @@ impl LauncherApp {
         }
     }
 
+    /// Write `settings.json` now. Demo mode never writes files.
+    fn save_settings(&mut self) {
+        if self.demo {
+            return;
+        }
+        let Some(paths) = self.paths.clone() else {
+            return;
+        };
+        if let Err(err) = self.settings.save(&paths.settings_path) {
+            self.settings_notice = Some(SettingsNotice::error(format!(
+                "Settings could not be saved: {}",
+                util::one_line(&err)
+            )));
+        }
+    }
+
+    fn toggle_settings(&mut self) {
+        self.settings_open = !self.settings_open;
+        self.settings_notice = None;
+        self.clear_downloads_prompt = None;
+        if self.settings_open {
+            self.about_open = false;
+            self.pending_remove = None;
+        }
+    }
+
+    fn set_hide_on_close(&mut self, hide: bool) {
+        self.settings.tray.hide_on_close = hide;
+        self.tray.set_hide_on_close(hide);
+        self.save_settings();
+    }
+
+    fn set_show_tray_icon(&mut self, show: bool) {
+        self.settings_notice = None;
+        if self.demo {
+            self.settings.tray.show_icon = show;
+            self.tray.set_available(show);
+            return;
+        }
+        if show {
+            let ctx = self.ctx.clone();
+            match self.start_tray_backend(&ctx) {
+                Ok(()) => {
+                    self.settings.tray.show_icon = true;
+                }
+                Err(reason) => {
+                    self.settings.tray.show_icon = false;
+                    self.settings_notice = Some(SettingsNotice::error(format!(
+                        "Tray icon could not start: {}",
+                        util::one_line(&reason)
+                    )));
+                }
+            }
+        } else {
+            self.tray_backend = None;
+            self.tray.set_available(false);
+            self.settings.tray.show_icon = false;
+            // Never leave the window hidden with no tray icon to bring it back.
+            if self.tray.is_hidden() {
+                let effect = self.tray.on_left_click();
+                let ctx = self.ctx.clone();
+                self.apply_tray_effects(&[effect], &ctx);
+            }
+        }
+        self.save_settings();
+    }
+
+    /// Startup command changed while the entry is on: rewrite it so the
+    /// saved command and the registry value stay the same text.
+    fn set_start_minimized(&mut self, minimized: bool) {
+        self.settings.tray.start_minimized = minimized;
+        if self.settings.startup.enabled {
+            self.apply_startup_entry(true);
+        }
+        self.save_settings();
+    }
+
+    /// Write or remove the Windows startup entry. Other systems report the
+    /// disabled reason and change nothing.
+    fn apply_startup_entry(&mut self, enabled: bool) {
+        self.settings_notice = None;
+        if self.demo {
+            if enabled {
+                let command =
+                    startup::startup_command(&demo_exe_path(), self.settings.tray.start_minimized);
+                self.settings.startup.enabled = true;
+                self.settings.startup.command = Some(command);
+            } else {
+                self.settings.startup.enabled = false;
+                self.settings.startup.command = None;
+            }
+            return;
+        }
+        let platform = startup::current_platform();
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(err) => {
+                self.settings_notice = Some(SettingsNotice::error(format!(
+                    "Could not find the launcher file: {}",
+                    util::one_line(&err.to_string())
+                )));
+                return;
+            }
+        };
+        match startup::apply(platform, enabled, &exe, self.settings.tray.start_minimized) {
+            Ok(StartupOutcome::Enabled { command }) => {
+                self.settings.startup.enabled = true;
+                self.settings.startup.command = Some(command);
+            }
+            Ok(StartupOutcome::Disabled) => {
+                self.settings.startup.enabled = false;
+                self.settings.startup.command = None;
+            }
+            Ok(StartupOutcome::Unsupported { reason }) => {
+                self.settings.startup.enabled = false;
+                self.settings.startup.command = None;
+                self.settings_notice = Some(SettingsNotice::info(reason));
+            }
+            Err(err) => {
+                // Keep the previous state when the registry could not be
+                // changed, and say why in one line.
+                self.settings_notice = Some(SettingsNotice::error(util::one_line(&err)));
+            }
+        }
+        self.save_settings();
+    }
+
+    /// On start, make sure an enabled Windows startup entry still points at
+    /// this launcher and holds the exact saved command.
+    fn sync_startup_entry(&mut self) {
+        if self.demo || !self.settings.startup.enabled {
+            return;
+        }
+        let platform = startup::current_platform();
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        match startup::apply(platform, true, &exe, self.settings.tray.start_minimized) {
+            Ok(StartupOutcome::Enabled { command }) => {
+                if self.settings.startup.command.as_deref() != Some(command.as_str()) {
+                    self.settings.startup.command = Some(command);
+                    self.save_settings();
+                }
+            }
+            Ok(StartupOutcome::Unsupported { .. }) => {}
+            Ok(StartupOutcome::Disabled) => {}
+            Err(err) => {
+                self.settings_notice = Some(SettingsNotice::error(format!(
+                    "Startup entry could not be updated: {}",
+                    util::one_line(&err)
+                )));
+            }
+        }
+    }
+
+    fn open_data_folder(&mut self) {
+        let Some(paths) = self.paths.clone() else {
+            self.settings_notice = Some(SettingsNotice::error(
+                "No data folder is available. Check your permissions.",
+            ));
+            return;
+        };
+        if self.demo {
+            self.settings_notice = Some(SettingsNotice::info(format!(
+                "Opened {}",
+                paths.base.display()
+            )));
+            return;
+        }
+        if let Err(err) = util::open_folder(&paths.base) {
+            self.settings_notice = Some(SettingsNotice::error(util::one_line(&format!(
+                "Could not open the folder: {err}"
+            ))));
+        }
+    }
+
+    /// Clear downloads always asks once first. This only fills the prompt
+    /// with the folder, file count and size; nothing is deleted yet.
+    fn ask_clear_downloads(&mut self) {
+        let Some(paths) = self.paths.clone() else {
+            self.settings_notice = Some(SettingsNotice::error(
+                "No data folder is available. Check your permissions.",
+            ));
+            return;
+        };
+        let report = if self.demo {
+            install::ClearReport {
+                files: 2,
+                bytes: 18_400_000,
+            }
+        } else {
+            install::downloads_summary(&paths.downloads_dir)
+        };
+        self.settings_notice = None;
+        self.clear_downloads_prompt = Some(ClearDownloadsPrompt {
+            folder: paths.downloads_dir.display().to_string(),
+            files: report.files,
+            bytes: report.bytes,
+        });
+    }
+
+    fn confirm_clear_downloads(&mut self) {
+        let Some(prompt) = self.clear_downloads_prompt.take() else {
+            return;
+        };
+        if self.demo {
+            self.settings_notice = Some(SettingsNotice::success(format!(
+                "Downloads cleared. {}.",
+                files_removed(prompt.files)
+            )));
+            return;
+        }
+        let Some(paths) = self.paths.clone() else {
+            self.settings_notice = Some(SettingsNotice::error(
+                "No data folder is available. Check your permissions.",
+            ));
+            return;
+        };
+        match install::clear_downloads(&paths.downloads_dir) {
+            Ok(report) => {
+                let text = if report.files == 0 {
+                    "Downloads were already empty.".to_string()
+                } else {
+                    format!("Downloads cleared. {}.", files_removed(report.files))
+                };
+                self.settings_notice = Some(SettingsNotice::success(text));
+            }
+            Err(err) => {
+                self.settings_notice = Some(SettingsNotice::error(util::one_line(&format!(
+                    "Downloads could not be cleared: {err}"
+                ))));
+            }
+        }
+    }
+
+    /// Quit from inside the window. The close request passes through to
+    /// eframe even when Hide to tray on close is on, and the tray icon is
+    /// removed first.
+    fn quit_launcher(&mut self) {
+        self.tray.request_quit();
+        self.tray_backend = None;
+        let ctx = self.ctx.clone();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        ctx.request_repaint();
+    }
+
     fn apply_action(&mut self, action: UiAction) {
         match action {
             UiAction::Refresh => self.refresh_now(),
             UiAction::SetView(view) => self.view = view,
-            UiAction::ToggleTheme => self.theme_mode = self.theme_mode.toggled(),
+            UiAction::ToggleTheme => {
+                let next = match self.settings.appearance.theme {
+                    ThemeChoice::Dark => ThemeChoice::Light,
+                    ThemeChoice::Light => ThemeChoice::Dark,
+                    ThemeChoice::System => match self.resolved_theme_mode() {
+                        ThemeMode::Dark => ThemeChoice::Light,
+                        ThemeMode::Light => ThemeChoice::Dark,
+                    },
+                };
+                self.settings.appearance.theme = next;
+                self.save_settings();
+            }
             UiAction::InstallOrUpdate(app) => {
                 let view = self.app_view(app);
                 match view.state {
@@ -1305,10 +1761,51 @@ impl LauncherApp {
             UiAction::OpenAbout => {
                 self.pending_remove = None;
                 self.about_open = true;
-                // About always asks GitHub quietly, even inside the daily window.
+                // About always asks GitHub quietly, even inside the saved
+                // check interval.
                 self.start_launcher_check();
             }
             UiAction::CloseAbout => self.about_open = false,
+            UiAction::ToggleSettings => self.toggle_settings(),
+            UiAction::CloseSettings => {
+                self.settings_open = false;
+                self.clear_downloads_prompt = None;
+            }
+            UiAction::CheckLauncherNow => {
+                self.settings_notice = None;
+                self.start_launcher_check();
+            }
+            UiAction::SetAutoCheck(on) => {
+                self.settings.updates.auto_check = on;
+                let interval = self.settings.interval();
+                self.next_launcher_check = Instant::now() + interval;
+                self.save_settings();
+            }
+            UiAction::SetCheckInterval(minutes) => {
+                self.settings.updates.interval_minutes = minutes;
+                self.settings = self.settings.clone().sanitized();
+                let interval = self.settings.interval();
+                self.next_auto_refresh = Instant::now() + interval;
+                self.next_launcher_check = Instant::now() + interval;
+                self.save_settings();
+            }
+            UiAction::SetHideOnClose(on) => self.set_hide_on_close(on),
+            UiAction::SetStartMinimized(on) => self.set_start_minimized(on),
+            UiAction::SetShowTrayIcon(on) => self.set_show_tray_icon(on),
+            UiAction::SetStartupEnabled(on) => self.apply_startup_entry(on),
+            UiAction::SetThemeChoice(choice) => {
+                self.settings.appearance.theme = choice;
+                self.save_settings();
+            }
+            UiAction::SetDensity(density) => {
+                self.settings.appearance.density = density;
+                self.save_settings();
+            }
+            UiAction::OpenDataFolder => self.open_data_folder(),
+            UiAction::AskClearDownloads => self.ask_clear_downloads(),
+            UiAction::CancelClearDownloads => self.clear_downloads_prompt = None,
+            UiAction::ConfirmClearDownloads => self.confirm_clear_downloads(),
+            UiAction::QuitLauncher => self.quit_launcher(),
         }
     }
 
@@ -1319,19 +1816,59 @@ impl LauncherApp {
             return;
         }
         self.tray_initialized = true;
+        self.tray
+            .set_hide_on_close(self.settings.tray.hide_on_close);
+        if !self.settings.tray.show_icon {
+            self.tray.set_available(false);
+            return;
+        }
+        if let Err(reason) = self.start_tray_backend(ctx) {
+            let log_path = self
+                .paths
+                .as_ref()
+                .map(|paths| paths.base.join("launcher.log"));
+            tray::log_unavailable(log_path.as_deref(), &reason);
+        }
+    }
+
+    /// Start the tray backend when it is not running. Used on the first
+    /// frame and when Show the tray icon is turned back on.
+    fn start_tray_backend(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        if self.demo {
+            self.tray.set_available(true);
+            return Ok(());
+        }
+        if self.tray_backend.is_some() {
+            self.tray.set_available(true);
+            return Ok(());
+        }
         match tray::TrayBackend::start(self.tray_tx.clone(), ctx.clone()) {
             Ok(backend) => {
                 self.tray_backend = Some(backend);
                 self.tray.set_available(true);
+                Ok(())
             }
             Err(reason) => {
                 self.tray.set_available(false);
-                let log_path = self
-                    .paths
-                    .as_ref()
-                    .map(|paths| paths.base.join("launcher.log"));
-                tray::log_unavailable(log_path.as_deref(), &reason);
+                Err(reason)
             }
+        }
+    }
+
+    /// Start minimised to the tray: on the first frame with a tray icon,
+    /// hide the window before the user sees it.
+    fn apply_start_minimized(&mut self, ctx: &egui::Context) {
+        if !self.start_minimized_pending {
+            return;
+        }
+        self.start_minimized_pending = false;
+        if self.demo {
+            return;
+        }
+        if self.tray.is_available() && self.settings.tray.show_icon {
+            self.tray.hide_on_start();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            ctx.request_repaint();
         }
     }
 
@@ -1364,7 +1901,10 @@ impl LauncherApp {
                 }
                 TrayEffect::OpenSettings => {
                     self.pending_remove = None;
-                    self.about_open = true;
+                    self.about_open = false;
+                    self.clear_downloads_prompt = None;
+                    self.settings_notice = None;
+                    self.settings_open = true;
                     ctx.request_repaint();
                 }
                 TrayEffect::Quit => {
@@ -1409,6 +1949,7 @@ impl LauncherApp {
     /// a visible window.
     fn before_frame(&mut self, ctx: &egui::Context) {
         self.init_tray(ctx);
+        self.apply_start_minimized(ctx);
         self.poll_tray(ctx);
         self.poll_events();
         self.handle_close_request(ctx);
@@ -1420,18 +1961,32 @@ impl LauncherApp {
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         self.ctx = ui.ctx().clone();
         crate::theme::ensure_fonts(&self.ctx);
+        if settings_shortcut_pressed(&self.ctx) {
+            self.toggle_settings();
+        }
         let theme = self.theme();
 
         self.poll_events();
 
+        let now = Instant::now();
         let due = self.network_enabled
             && !self.demo
             && self.paths.is_some()
             && !self.refresh_in_flight
             && self.fatal_error.is_none()
-            && Instant::now() >= self.next_auto_refresh;
+            && now >= self.next_auto_refresh;
         if due {
             self.refresh_now();
+        }
+        let launcher_due = self.settings.updates.auto_check
+            && self.network_enabled
+            && !self.demo
+            && self.paths.is_some()
+            && !self.launcher_check_in_flight
+            && self.fatal_error.is_none()
+            && now >= self.next_launcher_check;
+        if launcher_due {
+            self.start_launcher_check();
         }
 
         let mut actions = Vec::new();
@@ -1447,9 +2002,11 @@ impl LauncherApp {
         {
             ui.ctx().request_repaint_after(Duration::from_millis(80));
         } else if self.network_enabled && !self.demo && self.paths.is_some() {
-            let wait = self
-                .next_auto_refresh
-                .saturating_duration_since(Instant::now());
+            let now = Instant::now();
+            let mut wait = self.next_auto_refresh.saturating_duration_since(now);
+            if self.settings.updates.auto_check {
+                wait = wait.min(self.next_launcher_check.saturating_duration_since(now));
+            }
             ui.ctx().request_repaint_after(wait);
         }
     }
@@ -1474,6 +2031,34 @@ fn parse_time(text: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(text)
         .expect("fixed timestamp is valid")
         .with_timezone(&Utc)
+}
+
+/// True when the launcher was started with `--minimized`.
+fn args_minimized() -> bool {
+    std::env::args()
+        .skip(1)
+        .any(|arg| arg == startup::MINIMIZED_FLAG)
+}
+
+/// Ctrl+comma (Cmd+comma on macOS) opens or closes the Settings screen.
+pub(crate) fn settings_shortcut_pressed(ctx: &egui::Context) -> bool {
+    ctx.input(|input| {
+        (input.modifiers.command || input.modifiers.ctrl) && input.key_pressed(egui::Key::Comma)
+    })
+}
+
+/// The launcher exe path used in demo mode (Windows paths for screenshots).
+fn demo_exe_path() -> PathBuf {
+    PathBuf::from(r"C:\Users\Skyray\AppData\Local\Programs\opp Launcher\opencode-launcher.exe")
+}
+
+/// "1 file removed", "2 files removed".
+fn files_removed(files: usize) -> String {
+    if files == 1 {
+        "1 file removed".to_string()
+    } else {
+        format!("{files} files removed")
+    }
 }
 
 #[cfg(test)]
@@ -1567,10 +2152,338 @@ mod tray_tests {
 
         send(&mut app, &ctx, TraySignal::Menu(TrayAction::Settings));
         assert!(!app.tray.is_hidden());
-        assert!(app.about_open);
+        assert!(app.settings_open, "Settings opens the Settings screen");
+        assert!(!app.about_open, "Settings no longer opens About");
 
         send(&mut app, &ctx, TraySignal::Menu(TrayAction::Quit));
         assert!(app.tray.quit_requested());
         assert!(app.tray_backend.is_none());
+    }
+
+    #[test]
+    fn tray_check_for_updates_still_refreshes_and_shows_the_window() {
+        let mut app = demo_with_tray();
+        let ctx = egui::Context::default();
+        send(
+            &mut app,
+            &ctx,
+            TraySignal::Menu(TrayAction::CheckForUpdates),
+        );
+        assert!(!app.tray.is_hidden());
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+    use crate::tray::TrayAction;
+
+    /// Real-file app on a temp data folder. No network and no tray backend.
+    fn temp_app() -> (LauncherApp, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::at(dir.path().join("opencode"));
+        let mut app = LauncherApp::demo(ThemeMode::Dark, ViewMode::Grid);
+        app.demo = false;
+        app.network_enabled = false;
+        app.demo_now = None;
+        app.paths = Some(paths);
+        app.tray = TrayState::new(false);
+        // Start from real defaults, not the demo's saved settings.
+        app.settings = Settings::default();
+        app.settings_notice = None;
+        (app, dir)
+    }
+
+    #[test]
+    fn settings_changes_save_to_the_one_config_file() {
+        let (mut app, _dir) = temp_app();
+        app.apply_action(UiAction::SetAutoCheck(false));
+        app.apply_action(UiAction::SetCheckInterval(360));
+        app.apply_action(UiAction::SetHideOnClose(false));
+        app.apply_action(UiAction::SetThemeChoice(ThemeChoice::System));
+        app.apply_action(UiAction::SetDensity(Density::Compact));
+
+        let path = app.paths.as_ref().unwrap().settings_path.clone();
+        assert!(path.is_file(), "settings.json is written at once");
+        let loaded = Settings::load(&path);
+        assert_eq!(loaded, app.settings);
+        assert!(!loaded.updates.auto_check);
+        assert_eq!(loaded.updates.interval_minutes, 360);
+        assert_eq!(loaded.interval(), Duration::from_secs(6 * 3600));
+        assert!(!loaded.tray.hide_on_close);
+        assert_eq!(loaded.appearance.theme, ThemeChoice::System);
+        assert_eq!(loaded.appearance.density, Density::Compact);
+        assert_eq!(app.density(), Density::Compact);
+    }
+
+    #[test]
+    fn theme_choice_and_top_bar_toggle_are_saved() {
+        let (mut app, _dir) = temp_app();
+        app.apply_action(UiAction::SetThemeChoice(ThemeChoice::Light));
+        assert_eq!(app.theme().mode, ThemeMode::Light);
+        app.apply_action(UiAction::ToggleTheme);
+        assert_eq!(app.settings.appearance.theme, ThemeChoice::Dark);
+        assert_eq!(app.theme().mode, ThemeMode::Dark);
+        let path = app.paths.as_ref().unwrap().settings_path.clone();
+        assert_eq!(Settings::load(&path).appearance.theme, ThemeChoice::Dark);
+
+        // System follows the OS when the context knows it.
+        app.apply_action(UiAction::SetThemeChoice(ThemeChoice::System));
+        let run_with_system = |theme: egui::Theme| {
+            let raw = egui::RawInput {
+                system_theme: Some(theme),
+                ..Default::default()
+            };
+            let mut output = app.ctx.run_ui(raw, |_| {});
+            output.textures_delta.clear();
+        };
+        run_with_system(egui::Theme::Light);
+        assert_eq!(app.theme().mode, ThemeMode::Light);
+        run_with_system(egui::Theme::Dark);
+        assert_eq!(app.theme().mode, ThemeMode::Dark);
+    }
+
+    #[test]
+    fn tray_toggles_drive_close_and_quit_without_a_real_tray() {
+        let mut app = LauncherApp::demo(ThemeMode::Dark, ViewMode::Grid);
+        app.tray = TrayState::new(true);
+        let ctx = egui::Context::default();
+
+        app.apply_action(UiAction::SetHideOnClose(false));
+        assert_eq!(app.tray.on_close_requested(), CloseRequest::CloseNormally);
+        app.apply_action(UiAction::SetHideOnClose(true));
+        assert!(matches!(
+            app.tray.on_close_requested(),
+            CloseRequest::HideToTray { first_time: true }
+        ));
+        // Bring the window back for the rest of the test.
+        let effects = app.tray.on_menu(TrayAction::Show);
+        app.apply_tray_effects(&effects, &ctx);
+        assert!(!app.tray.is_hidden());
+
+        // Turning the tray icon off leaves no tray. Close exits, and Quit from
+        // the window still works.
+        app.apply_action(UiAction::SetShowTrayIcon(false));
+        assert!(!app.settings.tray.show_icon);
+        assert!(!app.tray.is_available());
+        assert_eq!(app.tray.on_close_requested(), CloseRequest::CloseNormally);
+        app.apply_action(UiAction::QuitLauncher);
+        assert!(app.tray.quit_requested());
+        assert_eq!(app.tray.on_close_requested(), CloseRequest::CloseNormally);
+
+        // The tray icon can be turned back on.
+        app.apply_action(UiAction::SetShowTrayIcon(true));
+        assert!(app.settings.tray.show_icon);
+        assert!(app.tray.is_available());
+    }
+
+    #[test]
+    fn startup_command_is_saved_and_rewritten_when_minimized_changes() {
+        let mut app = LauncherApp::demo(ThemeMode::Dark, ViewMode::Grid);
+        let exe = demo_exe_path();
+        app.apply_action(UiAction::SetStartupEnabled(true));
+        assert!(app.settings.startup.enabled);
+        let plain = startup::startup_command(&exe, false);
+        assert_eq!(plain, format!("\"{}\"", exe.display()));
+        assert_eq!(
+            app.settings.startup.command.as_deref(),
+            Some(plain.as_str())
+        );
+
+        // Start minimised rewrites the entry with the --minimized flag.
+        app.apply_action(UiAction::SetStartMinimized(true));
+        let minimized = startup::startup_command(&exe, true);
+        assert_eq!(minimized, format!("{plain} --minimized"));
+        assert_eq!(
+            app.settings.startup.command.as_deref(),
+            Some(minimized.as_str())
+        );
+
+        // Turning the setting off removes the entry and the saved command.
+        app.apply_action(UiAction::SetStartupEnabled(false));
+        assert!(!app.settings.startup.enabled);
+        assert!(app.settings.startup.command.is_none());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn startup_row_is_disabled_on_non_windows_with_the_reason() {
+        let (mut app, _dir) = temp_app();
+        let platform = app.startup_platform();
+        assert_eq!(platform, startup::current_platform());
+        let reason = startup::unsupported_reason(platform).expect("reason on non-Windows");
+        assert!(reason.contains("Windows only"));
+
+        // Even if the action arrives, nothing is enabled and the row explains
+        // why.
+        app.apply_action(UiAction::SetStartupEnabled(true));
+        assert!(!app.settings.startup.enabled);
+        assert!(app.settings.startup.command.is_none());
+        assert_eq!(
+            app.settings_notice.as_ref().map(|n| n.text.as_str()),
+            Some(reason)
+        );
+    }
+
+    #[test]
+    fn clear_downloads_asks_once_before_deleting() {
+        let (mut app, _dir) = temp_app();
+        let paths = app.paths.clone().unwrap();
+        std::fs::create_dir_all(&paths.downloads_dir).unwrap();
+        std::fs::write(paths.downloads_dir.join("a.zip.part"), b"aaaa").unwrap();
+        std::fs::write(paths.downloads_dir.join("b.zip.part"), b"bb").unwrap();
+        std::fs::write(paths.base.join("keep.txt"), b"keep").unwrap();
+
+        // Clear downloads only asks: nothing is deleted yet.
+        app.apply_action(UiAction::AskClearDownloads);
+        let prompt = app.clear_downloads_prompt.clone().expect("prompt is shown");
+        assert_eq!(prompt.files, 2);
+        assert_eq!(prompt.bytes, 6);
+        assert!(prompt.folder.ends_with("downloads"));
+        assert!(paths.downloads_dir.join("a.zip.part").is_file());
+        assert!(app.settings_notice.is_none());
+
+        // Cancel keeps every file and closes the prompt.
+        app.apply_action(UiAction::CancelClearDownloads);
+        assert!(app.clear_downloads_prompt.is_none());
+        assert!(paths.downloads_dir.join("a.zip.part").is_file());
+        assert!(paths.downloads_dir.join("b.zip.part").is_file());
+
+        // Asking again and confirming deletes the files once.
+        app.apply_action(UiAction::AskClearDownloads);
+        app.apply_action(UiAction::ConfirmClearDownloads);
+        assert!(app.clear_downloads_prompt.is_none());
+        assert!(!paths.downloads_dir.join("a.zip.part").exists());
+        assert!(!paths.downloads_dir.join("b.zip.part").exists());
+        assert!(paths.downloads_dir.is_dir());
+        assert!(paths.base.join("keep.txt").is_file());
+        let notice = app.settings_notice.clone().expect("result notice");
+        assert_eq!(notice.text, "Downloads cleared. 2 files removed.");
+        assert_eq!(notice.tone, NoticeTone::Success);
+
+        // A confirmation with no prompt does nothing, and an empty folder says so.
+        app.settings_notice = None;
+        app.apply_action(UiAction::ConfirmClearDownloads);
+        assert!(app.settings_notice.is_none());
+        app.apply_action(UiAction::AskClearDownloads);
+        let prompt = app.clear_downloads_prompt.clone().unwrap();
+        assert_eq!(prompt.files, 0);
+        app.apply_action(UiAction::ConfirmClearDownloads);
+        assert_eq!(
+            app.settings_notice.as_ref().map(|n| n.text.as_str()),
+            Some("Downloads were already empty.")
+        );
+    }
+
+    #[test]
+    fn updates_check_records_last_check_time_and_result() {
+        let (mut app, _dir) = temp_app();
+        assert!(app.settings.updates.last_check.is_none());
+        let current = LauncherApp::current_launcher_version();
+        let checked_at = DateTime::parse_from_rfc3339("2026-12-26T11:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        // Same version: up to date.
+        let same = serde_json::json!({
+            "tag_name": current.tag(),
+            "html_url": "https://github.com/opencodepers/meridian-launcher/releases",
+            "assets": [{
+                "name": format!("opencode-launcher-{}-windows-x64.zip", current.plain()),
+                "browser_download_url": "https://example.invalid/launcher.zip",
+                "size": 10
+            }]
+        });
+        app.tx
+            .send(WorkerEvent::LauncherCheckDone {
+                result: Ok(same),
+                checked_at,
+            })
+            .unwrap();
+        app.poll_events();
+        let last = app.settings.updates.last_check.clone().unwrap();
+        assert_eq!(last.at, checked_at);
+        assert_eq!(last.result, format!("Up to date ({})", current.tag()));
+        assert!(last.ok);
+        assert!(app.launcher_update.is_none());
+
+        // Saved to settings.json, so it survives a restart.
+        let path = app.paths.as_ref().unwrap().settings_path.clone();
+        assert_eq!(Settings::load(&path).updates.last_check, Some(last));
+
+        // A newer release goes through the same self-update path.
+        let newer = serde_json::json!({
+            "tag_name": "v9.9.9",
+            "html_url": "https://example.invalid",
+            "assets": [{
+                "name": "opencode-launcher-9.9.9-windows-x64.zip",
+                "browser_download_url": "https://example.invalid/launcher-9.9.9.zip",
+                "size": 10
+            }]
+        });
+        let checked_again = checked_at + chrono::Duration::minutes(5);
+        app.tx
+            .send(WorkerEvent::LauncherCheckDone {
+                result: Ok(newer),
+                checked_at: checked_again,
+            })
+            .unwrap();
+        app.poll_events();
+        let last = app.settings.updates.last_check.clone().unwrap();
+        assert_eq!(last.at, checked_again);
+        assert_eq!(last.result, "Update available: v9.9.9");
+        assert!(last.ok);
+        let update = app.launcher_update.as_ref().expect("update offered");
+        assert_eq!(update.label(), "v9.9.9");
+        assert_eq!(
+            update.download.name,
+            "opencode-launcher-9.9.9-windows-x64.zip"
+        );
+
+        // A failed check is recorded quietly, with ok = false.
+        app.tx
+            .send(WorkerEvent::LauncherCheckDone {
+                result: Err("Could not reach GitHub.".to_string()),
+                checked_at: checked_again,
+            })
+            .unwrap();
+        app.poll_events();
+        let last = app.settings.updates.last_check.unwrap();
+        assert!(!last.ok);
+        assert_eq!(last.result, "Check failed: Could not reach GitHub.");
+    }
+
+    #[test]
+    fn ctrl_comma_opens_and_closes_settings() {
+        let ctx = egui::Context::default();
+        let press = |modifiers: egui::Modifiers| {
+            let mut raw = egui::RawInput::default();
+            // Real backends report held modifiers before the key press.
+            raw.events.push(egui::Event::ModifiersChanged(modifiers));
+            raw.events.push(egui::Event::Key {
+                key: egui::Key::Comma,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            });
+            let mut pressed = false;
+            let check_ctx = ctx.clone();
+            let mut output = ctx.run_ui(raw, |_| {
+                pressed = settings_shortcut_pressed(&check_ctx);
+            });
+            output.textures_delta.clear();
+            pressed
+        };
+        assert!(press(egui::Modifiers::CTRL));
+        assert!(press(egui::Modifiers::COMMAND));
+        assert!(!press(egui::Modifiers::NONE));
+
+        let mut app = LauncherApp::demo(ThemeMode::Dark, ViewMode::Grid);
+        app.apply_action(UiAction::ToggleSettings);
+        assert!(app.settings_open);
+        assert!(!app.about_open);
+        app.apply_action(UiAction::ToggleSettings);
+        assert!(!app.settings_open);
     }
 }

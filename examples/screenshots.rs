@@ -303,7 +303,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "view": "grid",
                 "scene": "tray_menu_preview",
                 "description": format!(
-                    "opp Launcher at {size_name} in the {theme_name} theme with the tray menu preview open: Show, Check for updates, Settings and Quit, plus the tray behaviour text (left click toggles the window, close hides to the tray with a one-time notice that it is still running, Settings opens About, Quit exits, no-tray fallback logs a line)."
+                    "opp Launcher at {size_name} in the {theme_name} theme with the tray menu preview open: Show, Check for updates, Settings and Quit, plus the tray behaviour text (left click toggles the window, close hides to the tray with a one-time notice that it is still running, Settings opens the Settings screen, Quit exits, no-tray fallback logs a line)."
                 ),
             }));
         }
@@ -318,7 +318,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "left_click": "show or hide the window",
             "right_click": "open the tray menu",
             "close": "hide to the tray while the tray icon is available; the first hide says once that the launcher is still running in the tray",
-            "settings": "show the window and open About",
+            "settings": "show the window and open the Settings screen",
             "quit": "exit the launcher and remove the tray icon",
             "no_tray": "normal window close; one line in launcher.log"
         },
@@ -328,6 +328,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let scene_path = tray_dir.join("scene.json");
     std::fs::write(&scene_path, format!("{scene_json:#}\n"))?;
     println!("wrote {}", scene_path.display());
+
+    // Settings screen shots in docs/shots/settings/: the real Settings screen
+    // at both sizes in both themes, with a scene.json.
+    let settings_dir = PathBuf::from("docs/shots/settings");
+    let mut settings_scenes = Vec::new();
+    for (theme_name, theme_mode) in tray_themes {
+        for (size_name, size) in shot_sizes {
+            let mut settings_app = LauncherApp::demo(theme_mode, ViewMode::Grid);
+            settings_app.demo_set_settings_open(true);
+            let file = format!("settings-{theme_name}-{size_name}.png");
+            render(settings_app, size, &settings_dir.join(&file))?;
+            settings_scenes.push(serde_json::json!({
+                "file": file,
+                "width": size.0 as u32,
+                "height": size.1 as u32,
+                "theme": theme_name,
+                "view": "settings",
+                "scene": "settings",
+                "description": format!(
+                    "opp Launcher Settings screen at {size_name} in the {theme_name} theme: Updates (auto-check on start, check interval, Check now, current version with last check time and result), Tray (hide to tray on close, start minimised, Show the tray icon, Quit), Startup (Windows startup entry with the saved command), Appearance (Dark / Light / System and Comfortable / Compact), Storage (settings file, downloads folder, Open folder, Clear downloads) and About."
+                ),
+            }));
+        }
+    }
+    let settings_scene_json = serde_json::json!({
+        "schema": 1,
+        "generated_by": "cargo run --release --example screenshots",
+        "scenes": settings_scenes,
+    });
+    std::fs::create_dir_all(&settings_dir)?;
+    let settings_scene_path = settings_dir.join("scene.json");
+    std::fs::write(&settings_scene_path, format!("{settings_scene_json:#}\n"))?;
+    println!("wrote {}", settings_scene_path.display());
 
     Ok(())
 }

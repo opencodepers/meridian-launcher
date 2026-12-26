@@ -178,7 +178,12 @@ impl LauncherReleaseCache {
     }
 
     pub fn is_fresh(&self, now: DateTime<Utc>) -> bool {
-        now - self.checked_at < Duration::hours(CHECK_WINDOW_HOURS)
+        self.is_fresh_within(now, Duration::hours(CHECK_WINDOW_HOURS))
+    }
+
+    /// True when the last check is newer than `within`.
+    pub fn is_fresh_within(&self, now: DateTime<Utc>, within: Duration) -> bool {
+        now - self.checked_at < within
     }
 }
 
@@ -187,6 +192,20 @@ impl LauncherReleaseCache {
 pub fn should_check_at_start(cache: Option<&LauncherReleaseCache>, now: DateTime<Utc>) -> bool {
     match cache {
         Some(cache) => !cache.is_fresh(now),
+        None => true,
+    }
+}
+
+/// True when a quiet check should run, using the saved check interval from
+/// Settings. No cache always asks.
+pub fn should_check_within(
+    cache: Option<&LauncherReleaseCache>,
+    now: DateTime<Utc>,
+    within: std::time::Duration,
+) -> bool {
+    let within = Duration::from_std(within).unwrap_or(Duration::MAX);
+    match cache {
+        Some(cache) => !cache.is_fresh_within(now, within),
         None => true,
     }
 }
@@ -520,6 +539,41 @@ mod tests {
             PathBuf::from("/opt/opp/opencode-launcher.new.exe")
         );
         assert_eq!(waiting_path(exe).parent(), exe.parent());
+    }
+
+    #[test]
+    fn check_window_follows_the_saved_interval() {
+        let now = DateTime::parse_from_rfc3339("2026-12-26T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let cache = LauncherReleaseCache {
+            checked_at: now - Duration::minutes(45),
+            raw: Value::Null,
+        };
+        // Fresh within the default 30 minutes? No. Fresh within an hour? Yes.
+        assert!(should_check_within(
+            Some(&cache),
+            now,
+            std::time::Duration::from_secs(30 * 60)
+        ));
+        assert!(!should_check_within(
+            Some(&cache),
+            now,
+            std::time::Duration::from_secs(60 * 60)
+        ));
+        assert!(should_check_within(
+            None,
+            now,
+            std::time::Duration::from_secs(60 * 60)
+        ));
+        // The old daily window keeps working: 45 minutes old is fresh for a
+        // day, 25 hours old is not.
+        assert!(cache.is_fresh(now));
+        let stale = LauncherReleaseCache {
+            checked_at: now - Duration::hours(25),
+            raw: Value::Null,
+        };
+        assert!(!stale.is_fresh(now));
     }
 
     #[test]

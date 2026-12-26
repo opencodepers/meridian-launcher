@@ -344,11 +344,17 @@ fn segment_button_width(ui: &Ui, label: &str) -> f32 {
 }
 
 pub fn segment_width(ui: &Ui, labels: [&str; 2]) -> f32 {
+    segmented_width(ui, &labels)
+}
+
+/// Width of a segmented control with any number of items.
+pub fn segmented_width(ui: &Ui, labels: &[&str]) -> f32 {
     let inner: f32 = labels
         .iter()
         .map(|label| segment_button_width(ui, label))
         .sum();
-    inner + 6.0 + 2.0
+    // 4px padding on each side, plus the 1px borders.
+    inner + 8.0
 }
 
 /// Segmented control: surface-2 container with 1px line border, 4px padding.
@@ -358,6 +364,19 @@ pub fn segment_at(
     rect: Rect,
     id_salt: impl Hash + std::fmt::Debug,
     labels: [&str; 2],
+    selected: usize,
+    theme: &Theme,
+) -> Option<usize> {
+    segmented_at(ui, rect, id_salt, &labels, selected, theme)
+}
+
+/// Segmented control with any number of items (Dark / Light / System, and so
+/// on).
+pub fn segmented_at(
+    ui: &mut Ui,
+    rect: Rect,
+    id_salt: impl Hash + std::fmt::Debug,
+    labels: &[&str],
     selected: usize,
     theme: &Theme,
 ) -> Option<usize> {
@@ -479,6 +498,19 @@ pub fn icon_button_at(
             [pos2(c.x - arm, c.y + arm), pos2(c.x + arm, c.y - arm)],
             stroke,
         );
+    } else if glyph == "gear" {
+        // Drawn gear: eight radial teeth, a ring and a solid hub.
+        let c = body.center();
+        let color = fade(theme.text);
+        let stroke = Stroke::new(1.5, color);
+        for tooth in 0..8 {
+            let angle = tooth as f32 * std::f32::consts::TAU / 8.0;
+            let dir = vec2(angle.cos(), angle.sin());
+            ui.painter()
+                .line_segment([c + dir * 5.6, c + dir * 8.0], stroke);
+        }
+        ui.painter().circle_stroke(c, 5.2, stroke);
+        ui.painter().circle_filled(c, 1.7, color);
     } else {
         ui.painter().text(
             body.center(),
@@ -487,6 +519,104 @@ pub fn icon_button_at(
             theme::font_medium(16.0),
             fade(theme.text),
         );
+    }
+    response
+}
+
+// ---------------------------------------------------------------------------
+// Toggle switch (square-ish track, 4px radius, mechanical knob)
+// ---------------------------------------------------------------------------
+
+pub const TOGGLE_W: f32 = 40.0;
+pub const TOGGLE_H: f32 = 22.0;
+
+/// Flat toggle: 40x22 track with a 4px radius, 1px border and a 14px square
+/// knob that snaps left (off) or right (on). On = brand fill with on-brand
+/// knob; off = surface-2 fill with a line-strong border and muted knob.
+pub fn toggle_at(
+    ui: &mut Ui,
+    rect: Rect,
+    id_salt: impl Hash + std::fmt::Debug,
+    label: &str,
+    checked: bool,
+    enabled: bool,
+    theme: &Theme,
+) -> Response {
+    let id = ui.scope_id().with(id_salt);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let response = ui.interact(rect, id, sense);
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, checked, label));
+
+    let fade = |color: Color32| -> Color32 {
+        if enabled {
+            color
+        } else {
+            color.gamma_multiply(0.4)
+        }
+    };
+    let hovered = enabled && response.hovered();
+    let radius = CornerRadius::same(theme::RADIUS_SM);
+    let track = rect;
+    let (fill, border) = if checked {
+        (
+            fade(if hovered {
+                theme.brand_hover
+            } else {
+                theme.brand
+            }),
+            fade(if hovered {
+                theme.brand_hover
+            } else {
+                theme.brand
+            }),
+        )
+    } else {
+        (
+            fade(if hovered {
+                theme.surface3
+            } else {
+                theme.surface2
+            }),
+            fade(if hovered {
+                theme.faint
+            } else {
+                theme.line_strong
+            }),
+        )
+    };
+    ui.painter().rect_filled(track, radius, fill);
+    ui.painter().rect_stroke(
+        track,
+        radius,
+        Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+
+    let knob = motion::animate(
+        ui.ctx(),
+        id.with("knob"),
+        if checked { 1.0 } else { 0.0 },
+        motion::DUR_MICRO,
+        Curve::Snap,
+    );
+    let knob_size = 14.0;
+    let travel = track.width() - knob_size - 6.0;
+    let knob_min = Pos2::new(
+        track.min.x + 3.0 + travel * knob,
+        track.center().y - knob_size / 2.0,
+    );
+    let knob_rect = Rect::from_min_size(knob_min, vec2(knob_size, knob_size));
+    let knob_color = if checked { theme.on_brand } else { theme.faint };
+    ui.painter()
+        .rect_filled(knob_rect, CornerRadius::same(3), fade(knob_color));
+
+    if response.has_focus() && enabled {
+        focus_ring(ui, track, theme::RADIUS_SM, theme.text);
     }
     response
 }

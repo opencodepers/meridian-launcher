@@ -2,6 +2,18 @@
 
 All notable changes to opp Launcher are recorded here.
 
+## [0.2.2] - 2026-12-26
+
+### Added
+
+- **Settings screen**, opened by **Settings** in the tray menu, the new gear button in the top bar, or **Ctrl+,**. Escape closes it. **About** stays and is reachable from Settings.
+- **Updates**: check for updates on start (on by default), a saved check interval (30 min, 1 hour, 6 hours or 1 day), **Check now**, and the current launcher version with the last check time and result. The existing launcher self-update path is unchanged.
+- **Tray**: hide to tray on close (on by default), start minimised to the tray, and a **Show the tray icon** toggle. Turning the tray icon off leaves **Quit** in the window and makes the close button exit normally.
+- **Startup**: start opp Launcher when Windows starts through the `HKCU\...\Run` entry. The exact command is saved and shown; turning the setting off removes the entry. Linux and macOS show the row disabled with the reason.
+- **Appearance**: theme **Dark**, **Light** or **System**, and density **Comfortable** or **Compact**. Both are saved.
+- **Storage**: shows the settings file and downloads folder paths, with **Open folder** and **Clear downloads**. Clear downloads asks once before it deletes anything, and only touches the downloads folder.
+- Settings save to one file, `settings.json`, and survive restarts. A missing or broken file gives the defaults.
+
 ## [0.2.1] - 2026-12-26
 
 ### Added

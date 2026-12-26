@@ -1,0 +1,42 @@
+{
+  "generated_by": "cargo run --release --example screenshots",
+  "scenes": [
+    {
+      "description": "opp Launcher Settings screen at 1440x900 in the dark theme: Updates (auto-check on start, check interval, Check now, current version with last check time and result), Tray (hide to tray on close, start minimised, Show the tray icon, Quit), Startup (Windows startup entry with the saved command), Appearance (Dark / Light / System and Comfortable / Compact), Storage (settings file, downloads folder, Open folder, Clear downloads) and About.",
+      "file": "settings-dark-1440x900.png",
+      "height": 900,
+      "scene": "settings",
+      "theme": "dark",
+      "view": "settings",
+      "width": 1440
+    },
+    {
+      "description": "opp Launcher Settings screen at 1280x800 in the dark theme: Updates (auto-check on start, check interval, Check now, current version with last check time and result), Tray (hide to tray on close, start minimised, Show the tray icon, Quit), Startup (Windows startup entry with the saved command), Appearance (Dark / Light / System and Comfortable / Compact), Storage (settings file, downloads folder, Open folder, Clear downloads) and About.",
+      "file": "settings-dark-1280x800.png",
+      "height": 800,
+      "scene": "settings",
+      "theme": "dark",
+      "view": "settings",
+      "width": 1280
+    },
+    {
+      "description": "opp Launcher Settings screen at 1440x900 in the light theme: Updates (auto-check on start, check interval, Check now, current version with last check time and result), Tray (hide to tray on close, start minimised, Show the tray icon, Quit), Startup (Windows startup entry with the saved command), Appearance (Dark / Light / System and Comfortable / Compact), Storage (settings file, downloads folder, Open folder, Clear downloads) and About.",
+      "file": "settings-light-1440x900.png",
+      "height": 900,
+      "scene": "settings",
+      "theme": "light",
+      "view": "settings",
+      "width": 1440
+    },
+    {
+      "description": "opp Launcher Settings screen at 1280x800 in the light theme: Updates (auto-check on start, check interval, Check now, current version with last check time and result), Tray (hide to tray on close, start minimised, Show the tray icon, Quit), Startup (Windows startup entry with the saved command), Appearance (Dark / Light / System and Comfortable / Compact), Storage (settings file, downloads folder, Open folder, Clear downloads) and About.",
+      "file": "settings-light-1280x800.png",
+      "height": 800,
+      "scene": "settings",
+      "theme": "light",
+      "view": "settings",
+      "width": 1280
+    }
+  ],
+  "schema": 1
+}

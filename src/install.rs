@@ -147,6 +147,7 @@ pub struct AppPaths {
     pub downloads_dir: PathBuf,
     pub manifest_path: PathBuf,
     pub cache_path: PathBuf,
+    pub settings_path: PathBuf,
 }
 
 impl AppPaths {
@@ -158,6 +159,7 @@ impl AppPaths {
             downloads_dir: cache_dir.join("downloads"),
             manifest_path: base.join("launcher.json"),
             cache_path: cache_dir.join("catalog.json"),
+            settings_path: base.join(crate::settings::SETTINGS_FILE_NAME),
             apps_dir,
             cache_dir,
             base,
@@ -819,6 +821,76 @@ fn unique_suffix() -> String {
     format!("{}-{nanos}", std::process::id())
 }
 
+/// What sits in the downloads folder, or what a clear removed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClearReport {
+    pub files: usize,
+    pub bytes: u64,
+}
+
+fn folder_summary(dir: &Path) -> ClearReport {
+    let mut report = ClearReport::default();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return report;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            let sub = folder_summary(&path);
+            report.files += sub.files;
+            report.bytes += sub.bytes;
+        } else {
+            report.files += 1;
+            report.bytes += meta.len();
+        }
+    }
+    report
+}
+
+/// Count the files and bytes that Clear downloads would delete. Missing
+/// folder counts as empty.
+pub fn downloads_summary(dir: &Path) -> ClearReport {
+    if dir.is_dir() {
+        folder_summary(dir)
+    } else {
+        ClearReport::default()
+    }
+}
+
+/// Delete everything inside the downloads folder and keep the folder itself.
+/// Nothing outside `dir` is touched. Symlinks are removed, never followed.
+pub fn clear_downloads(dir: &Path) -> Result<ClearReport, String> {
+    if !dir.exists() {
+        return Ok(ClearReport::default());
+    }
+    if !dir.is_dir() {
+        return Err(format!(
+            "The downloads path is not a folder: {}",
+            dir.display()
+        ));
+    }
+    let report = folder_summary(dir);
+    let entries =
+        fs::read_dir(dir).map_err(|err| format!("Could not read {}: {err}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|err| format!("Could not read {}: {err}", dir.display()))?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)
+            .map_err(|err| format!("Could not read {}: {err}", path.display()))?;
+        if meta.is_dir() {
+            fs::remove_dir_all(&path)
+                .map_err(|err| format!("Could not delete {}: {err}", path.display()))?;
+        } else {
+            fs::remove_file(&path)
+                .map_err(|err| format!("Could not delete {}: {err}", path.display()))?;
+        }
+    }
+    Ok(report)
+}
+
 struct StagingGuard {
     path: PathBuf,
 }
@@ -1007,6 +1079,46 @@ mod tests {
         fs::create_dir(&staging).unwrap();
         let err = stage_zip(&archive, &staging, AppId::Stream).unwrap_err();
         assert!(err.user_message().contains("No .exe"));
+    }
+
+    #[test]
+    fn clear_downloads_touches_only_the_downloads_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("opencode");
+        let paths = AppPaths::at(&base);
+        fs::create_dir_all(&paths.downloads_dir).unwrap();
+        fs::write(paths.downloads_dir.join("Stream-1.0.0.zip.part"), b"12345").unwrap();
+        fs::create_dir_all(paths.downloads_dir.join("nested")).unwrap();
+        fs::write(paths.downloads_dir.join("nested/old.zip"), b"abc").unwrap();
+        fs::write(paths.base.join("keep.txt"), b"keep").unwrap();
+        fs::create_dir_all(&paths.cache_dir).unwrap();
+        fs::write(paths.cache_path.clone(), b"{}").unwrap();
+
+        let summary = downloads_summary(&paths.downloads_dir);
+        assert_eq!(summary, ClearReport { files: 2, bytes: 8 });
+        // Summary alone deletes nothing.
+        assert!(paths.downloads_dir.join("Stream-1.0.0.zip.part").is_file());
+
+        let report = clear_downloads(&paths.downloads_dir).unwrap();
+        assert_eq!(report, ClearReport { files: 2, bytes: 8 });
+        assert!(paths.downloads_dir.is_dir(), "the folder itself stays");
+        assert_eq!(fs::read_dir(&paths.downloads_dir).unwrap().count(), 0);
+        assert!(paths.base.join("keep.txt").is_file());
+        assert!(paths.cache_path.is_file());
+        assert_eq!(
+            clear_downloads(&paths.downloads_dir).unwrap(),
+            ClearReport::default()
+        );
+        assert_eq!(
+            downloads_summary(&paths.downloads_dir),
+            ClearReport::default()
+        );
+
+        // Missing folder is empty, not an error.
+        assert_eq!(
+            clear_downloads(&paths.base.join("cache/missing")).unwrap(),
+            ClearReport::default()
+        );
     }
 
     #[test]

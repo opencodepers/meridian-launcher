@@ -5,7 +5,7 @@
     "no_tray": "normal window close; one line in launcher.log",
     "quit": "exit the launcher and remove the tray icon",
     "right_click": "open the tray menu",
-    "settings": "show the window and open About"
+    "settings": "show the window and open the Settings screen"
   },
   "generated_by": "cargo run --release --example screenshots",
   "menu_items": [
@@ -34,7 +34,7 @@
       "width": 1280
     },
     {
-      "description": "opp Launcher at 1440x900 in the dark theme with the tray menu preview open: Show, Check for updates, Settings and Quit, plus the tray behaviour text (left click toggles the window, close hides to the tray with a one-time notice that it is still running, Settings opens About, Quit exits, no-tray fallback logs a line).",
+      "description": "opp Launcher at 1440x900 in the dark theme with the tray menu preview open: Show, Check for updates, Settings and Quit, plus the tray behaviour text (left click toggles the window, close hides to the tray with a one-time notice that it is still running, Settings opens the Settings screen, Quit exits, no-tray fallback logs a line).",
       "file": "tray-menu-dark-1440x900.png",
       "height": 900,
       "scene": "tray_menu_preview",
@@ -43,7 +43,7 @@
       "width": 1440
     },
     {
-      "description": "opp Launcher at 1280x800 in the dark theme with the tray menu preview open: Show, Check for updates, Settings and Quit, plus the tray behaviour text (left click toggles the window, close hides to the tray with a one-time notice that it is still running, Settings opens About, Quit exits, no-tray fallback logs a line).",
+      "description": "opp Launcher at 1280x800 in the dark theme with the tray menu preview open: Show, Check for updates, Settings and Quit, plus the tray behaviour text (left click toggles the window, close hides to the tray with a one-time notice that it is still running, Settings opens the Settings screen, Quit exits, no-tray fallback logs a line).",
       "file": "tray-menu-dark-1280x800.png",
       "height": 800,
       "scene": "tray_menu_preview",
@@ -52,7 +52,7 @@
       "width": 1280
     },
     {
-      "description": "opp Launcher at 1440x900 in the light theme with the tray menu preview open: Show, Check for updates, Settings and Quit, plus the tray behaviour text (left click toggles the window, close hides to the tray with a one-time notice that it is still running, Settings opens About, Quit exits, no-tray fallback logs a line).",
+      "description": "opp Launcher at 1440x900 in the light theme with the tray menu preview open: Show, Check for updates, Settings and Quit, plus the tray behaviour text (left click toggles the window, close hides to the tray with a one-time notice that it is still running, Settings opens the Settings screen, Quit exits, no-tray fallback logs a line).",
       "file": "tray-menu-light-1440x900.png",
       "height": 900,
       "scene": "tray_menu_preview",
@@ -61,7 +61,7 @@
       "width": 1440
     },
     {
-      "description": "opp Launcher at 1280x800 in the light theme with the tray menu preview open: Show, Check for updates, Settings and Quit, plus the tray behaviour text (left click toggles the window, close hides to the tray with a one-time notice that it is still running, Settings opens About, Quit exits, no-tray fallback logs a line).",
+      "description": "opp Launcher at 1280x800 in the light theme with the tray menu preview open: Show, Check for updates, Settings and Quit, plus the tray behaviour text (left click toggles the window, close hides to the tray with a one-time notice that it is still running, Settings opens the Settings screen, Quit exits, no-tray fallback logs a line).",
       "file": "tray-menu-light-1280x800.png",
       "height": 800,
       "scene": "tray_menu_preview",

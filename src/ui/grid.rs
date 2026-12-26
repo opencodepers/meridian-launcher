@@ -2,6 +2,7 @@ use eframe::egui::{self, pos2, vec2, Align2, CornerRadius, Rect, Sense, Stroke, 
 
 use crate::app::{AppView, LauncherApp, StatusDisplay, UiAction};
 use crate::catalog::AppId;
+use crate::settings::Density;
 use crate::theme::{self, Theme, AMBER, EMBER, GROVE, ORANGE, STREAM};
 use crate::version::Version;
 
@@ -27,6 +28,56 @@ const DESC_GAP: f32 = 16.0;
 const PANEL_HEIGHT: f32 = 94.0;
 const PANEL_GAP: f32 = 14.0;
 
+/// Card sizes for the saved Density setting. Comfortable is the original
+/// layout; Compact trims the plate, gaps and status panel so all three cards
+/// fit easily on smaller screens.
+struct GridMetrics {
+    gap_wide: f32,
+    gap_narrow: f32,
+    card_height: f32,
+    plate_height: f32,
+    body_top: f32,
+    label_gap: f32,
+    title_gap: f32,
+    desc_gap: f32,
+    panel_height: f32,
+    panel_gap: f32,
+    compact: bool,
+}
+
+impl GridMetrics {
+    fn new(density: Density) -> Self {
+        match density {
+            Density::Comfortable => Self {
+                gap_wide: GRID_GAP,
+                gap_narrow: NARROW_GAP,
+                card_height: CARD_HEIGHT,
+                plate_height: PLATE_HEIGHT,
+                body_top: BODY_TOP,
+                label_gap: LABEL_GAP,
+                title_gap: TITLE_GAP,
+                desc_gap: DESC_GAP,
+                panel_height: PANEL_HEIGHT,
+                panel_gap: PANEL_GAP,
+                compact: false,
+            },
+            Density::Compact => Self {
+                gap_wide: 16.0,
+                gap_narrow: 14.0,
+                card_height: 328.0,
+                plate_height: 88.0,
+                body_top: 12.0,
+                label_gap: 6.0,
+                title_gap: 4.0,
+                desc_gap: 10.0,
+                panel_height: 80.0,
+                panel_gap: 10.0,
+                compact: true,
+            },
+        }
+    }
+}
+
 pub fn draw_grid(
     ui: &mut Ui,
     left: f32,
@@ -36,12 +87,18 @@ pub fn draw_grid(
     theme: &Theme,
     actions: &mut Vec<UiAction>,
 ) -> f32 {
-    let (columns, gap) = if width >= 1000.0 {
-        (3usize, GRID_GAP)
+    let metrics = GridMetrics::new(app.density());
+    let columns = if width >= 1000.0 {
+        3usize
     } else if width >= 680.0 {
-        (2usize, NARROW_GAP)
+        2usize
     } else {
-        (1usize, NARROW_GAP)
+        1usize
+    };
+    let gap = if columns == 3 {
+        metrics.gap_wide
+    } else {
+        metrics.gap_narrow
     };
 
     let total_gap = gap * (columns as f32 - 1.0);
@@ -51,21 +108,30 @@ pub fn draw_grid(
 
     let mut last_top = top;
     for (row, apps) in crate::catalog::ALL_APPS.chunks(columns).enumerate() {
-        let y = top + row as f32 * (CARD_HEIGHT + gap);
+        let y = top + row as f32 * (metrics.card_height + gap);
         last_top = y;
         for (column, app_id) in apps.iter().enumerate() {
             let x = start_x + column as f32 * (card_width + gap);
-            let rect =
-                Rect::from_min_size(pos2(x.round(), y.round()), vec2(card_width, CARD_HEIGHT));
+            let rect = Rect::from_min_size(
+                pos2(x.round(), y.round()),
+                vec2(card_width, metrics.card_height),
+            );
             let view = app.app_view(*app_id);
-            draw_card(ui, rect, &view, theme, actions);
+            draw_card(ui, rect, &view, theme, actions, &metrics);
         }
     }
 
-    (last_top + CARD_HEIGHT) - top
+    (last_top + metrics.card_height) - top
 }
 
-fn draw_card(ui: &mut Ui, rect: Rect, view: &AppView, theme: &Theme, actions: &mut Vec<UiAction>) {
+fn draw_card(
+    ui: &mut Ui,
+    rect: Rect,
+    view: &AppView,
+    theme: &Theme,
+    actions: &mut Vec<UiAction>,
+    metrics: &GridMetrics,
+) {
     let app = view.app;
     let painter = ui.painter().clone();
     let hovered = ui.rect_contains_pointer(rect);
@@ -107,7 +173,7 @@ fn draw_card(ui: &mut Ui, rect: Rect, view: &AppView, theme: &Theme, actions: &m
     // Plate: quiet drafting grid with the project's flat colour blocks.
     let plate = Rect::from_min_size(
         pos2(rect.min.x + 1.0, accent_rect.max.y),
-        vec2(rect.width() - 2.0, PLATE_HEIGHT),
+        vec2(rect.width() - 2.0, metrics.plate_height),
     );
     painter.rect_filled(plate, 0.0, theme.bg);
     draw_plate_grid(ui, plate, theme);
@@ -139,7 +205,7 @@ fn draw_card(ui: &mut Ui, rect: Rect, view: &AppView, theme: &Theme, actions: &m
     let inner_right = rect.max.x - CARD_PAD_X;
     let inner_width = inner_right - inner_left;
 
-    let mut y = plate.max.y + BODY_TOP;
+    let mut y = plate.max.y + metrics.body_top;
 
     // Meta row: index + category on the left.
     let label_center = y + LABEL_ROW / 2.0;
@@ -150,7 +216,7 @@ fn draw_card(ui: &mut Ui, rect: Rect, view: &AppView, theme: &Theme, actions: &m
         theme.faint,
         Align2::LEFT_CENTER,
     );
-    y += LABEL_ROW + LABEL_GAP;
+    y += LABEL_ROW + metrics.label_gap;
 
     // Name with the site's 10px square colour marker, and the status tag
     // right-aligned on the same line so it never collides with the meta row
@@ -165,7 +231,7 @@ fn draw_card(ui: &mut Ui, rect: Rect, view: &AppView, theme: &Theme, actions: &m
         theme.text,
     );
     draw_card_tag(ui, inner_right, title_center, &status);
-    y += TITLE_ROW + TITLE_GAP;
+    y += TITLE_ROW + metrics.title_gap;
 
     // One-line description.
     theme::paint_line(
@@ -177,13 +243,13 @@ fn draw_card(ui: &mut Ui, rect: Rect, view: &AppView, theme: &Theme, actions: &m
         Align2::LEFT_CENTER,
         Some(inner_width),
     );
-    y += DESC_ROW + DESC_GAP;
+    y += DESC_ROW + metrics.desc_gap;
 
     // Installed / Latest / Status panel, copied from the site's project
     // status block: quiet background, hairline border, mono keys and figures.
-    let panel = Rect::from_min_size(pos2(inner_left, y), vec2(inner_width, PANEL_HEIGHT));
-    draw_status_panel(ui, &painter, panel, view, &status, theme);
-    y += PANEL_HEIGHT + PANEL_GAP;
+    let panel = Rect::from_min_size(pos2(inner_left, y), vec2(inner_width, metrics.panel_height));
+    draw_status_panel(ui, &painter, panel, view, &status, theme, metrics.compact);
+    y += metrics.panel_height + metrics.panel_gap;
 
     // Actions.
     let actions_width = action_buttons_width(ui, view);
@@ -313,6 +379,7 @@ fn draw_status_panel(
     view: &AppView,
     status: &StatusDisplay,
     theme: &Theme,
+    compact: bool,
 ) {
     painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), theme.bg);
     painter.rect_stroke(
@@ -324,7 +391,11 @@ fn draw_status_panel(
 
     let left = rect.min.x + 12.0;
     let right = rect.max.x - 12.0;
-    let row_center = [rect.min.y + 18.0, rect.min.y + 41.0, rect.min.y + 64.0];
+    let row_center = if compact {
+        [rect.min.y + 17.0, rect.min.y + 39.0, rect.min.y + 61.0]
+    } else {
+        [rect.min.y + 18.0, rect.min.y + 41.0, rect.min.y + 64.0]
+    };
 
     // Installed
     theme::label(
@@ -396,10 +467,12 @@ fn draw_status_panel(
     }
 
     if let Some(fraction) = status.progress {
-        let bar = Rect::from_min_size(
-            pos2(left, rect.min.y + 80.0),
-            vec2(rect.width() - 24.0, 4.0),
-        );
+        let bar_y = if compact {
+            rect.min.y + 71.0
+        } else {
+            rect.min.y + 80.0
+        };
+        let bar = Rect::from_min_size(pos2(left, bar_y), vec2(rect.width() - 24.0, 4.0));
         progress_bar(ui, bar, fraction, theme.accent(view.app), theme);
     }
 }

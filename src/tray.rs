@@ -90,7 +90,7 @@ pub enum TrayEffect {
     HideWindow,
     /// Refresh the app catalog and check for a launcher update.
     Refresh,
-    /// Open the About panel (studio, data folder, launcher update).
+    /// Open the Settings screen.
     OpenSettings,
     Quit,
 }
@@ -104,6 +104,8 @@ pub struct TrayState {
     hidden: bool,
     quit_requested: bool,
     hide_notice_shown: bool,
+    /// Setting: closing the window hides to the tray. On by default.
+    hide_on_close: bool,
 }
 
 impl TrayState {
@@ -113,6 +115,7 @@ impl TrayState {
             hidden: false,
             quit_requested: false,
             hide_notice_shown: false,
+            hide_on_close: true,
         }
     }
 
@@ -124,22 +127,45 @@ impl TrayState {
         self.available = available;
     }
 
+    pub fn hide_on_close(&self) -> bool {
+        self.hide_on_close
+    }
+
+    pub fn set_hide_on_close(&mut self, hide_on_close: bool) {
+        self.hide_on_close = hide_on_close;
+    }
+
     /// True while the window is hidden in the tray.
     pub fn is_hidden(&self) -> bool {
         self.hidden
     }
 
-    /// True once Quit was chosen in the tray menu.
+    /// Start minimised to the tray: mark the window as hidden so the first
+    /// tray click shows it and a close request keeps it hidden.
+    pub fn hide_on_start(&mut self) {
+        if self.available {
+            self.hidden = true;
+        }
+    }
+
+    /// Quit from inside the window: the next close request must pass through
+    /// to eframe instead of hiding to the tray again.
+    pub fn request_quit(&mut self) {
+        self.quit_requested = true;
+    }
+
+    /// True once Quit was chosen in the tray menu or in the window.
     pub fn quit_requested(&self) -> bool {
         self.quit_requested
     }
 
-    /// The user closed the window. With a working tray the window hides and
-    /// the launcher keeps running; without one, or after Quit, the window
-    /// closes normally. Another close request while hidden keeps it hidden,
-    /// and only the first hide asks for the still-running notice.
+    /// The user closed the window. With a working tray and Hide to tray on
+    /// close switched on, the window hides and the launcher keeps running;
+    /// without one, with the setting off, or after Quit, the window closes
+    /// normally. Another close request while hidden keeps it hidden, and only
+    /// the first hide asks for the still-running notice.
     pub fn on_close_requested(&mut self) -> CloseRequest {
-        if self.available && !self.quit_requested {
+        if self.available && self.hide_on_close && !self.quit_requested {
             self.hidden = true;
             let first_time = !self.hide_notice_shown;
             self.hide_notice_shown = true;
@@ -421,6 +447,40 @@ mod tests {
         let mut tray = TrayState::new(false);
         assert_eq!(tray.on_close_requested(), CloseRequest::CloseNormally);
         assert!(!tray.is_hidden());
+    }
+
+    #[test]
+    fn close_exits_normally_when_hide_to_tray_is_off() {
+        let mut tray = TrayState::new(true);
+        assert!(tray.hide_on_close(), "hide to tray on close defaults to on");
+        tray.set_hide_on_close(false);
+        assert_eq!(tray.on_close_requested(), CloseRequest::CloseNormally);
+        assert!(!tray.is_hidden());
+        tray.set_hide_on_close(true);
+        assert_eq!(
+            tray.on_close_requested(),
+            CloseRequest::HideToTray { first_time: true }
+        );
+    }
+
+    #[test]
+    fn start_minimized_hides_only_while_a_tray_is_available() {
+        let mut tray = TrayState::new(true);
+        tray.hide_on_start();
+        assert!(tray.is_hidden());
+        assert_eq!(tray.on_left_click(), TrayEffect::ShowWindow);
+        assert!(!tray.is_hidden());
+
+        let mut no_tray = TrayState::new(false);
+        no_tray.hide_on_start();
+        assert!(!no_tray.is_hidden(), "never start hidden without a tray");
+    }
+
+    #[test]
+    fn quit_from_the_window_passes_the_close_through() {
+        let mut tray = TrayState::new(true);
+        tray.request_quit();
+        assert_eq!(tray.on_close_requested(), CloseRequest::CloseNormally);
     }
 
     #[test]

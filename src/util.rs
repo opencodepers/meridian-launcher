@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -52,6 +53,54 @@ pub fn relative_time(then: DateTime<Utc>, now: DateTime<Utc>) -> String {
     then.format("%d %b %Y").to_string()
 }
 
+/// Human size for storage rows: `512 B`, `1.5 KB`, `9.4 MB`.
+pub fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64;
+    let mut unit = 0usize;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if value >= 100.0 {
+        format!("{:.0} {}", value, UNITS[unit])
+    } else {
+        format!("{:.1} {}", value, UNITS[unit])
+    }
+}
+
+/// Program and arguments that open a folder in the system file manager.
+pub fn folder_open_command(os: &str, path: &Path) -> (&'static str, Vec<String>) {
+    let target = path.display().to_string();
+    match os {
+        "windows" => ("explorer", vec![target]),
+        "macos" => ("open", vec![target]),
+        _ => ("xdg-open", vec![target]),
+    }
+}
+
+/// Open a folder in the system file manager. Creates it first when needed.
+pub fn open_folder(path: &Path) -> Result<(), String> {
+    fs::create_dir_all(path)
+        .map_err(|err| format!("Could not create {}: {err}", path.display()))?;
+    let os = if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
+    let (program, args) = folder_open_command(os, path);
+    Command::new(program)
+        .args(args)
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| format!("Could not open {program}: {err}"))
+}
+
 /// Turn any error into one clean line for the UI.
 pub fn one_line(text: &str) -> String {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -100,5 +149,32 @@ mod tests {
         assert_eq!(one_line("a\n b\tc"), "a b c");
         assert_eq!(short_message("abcdefghij", 5), "abcd…");
         assert_eq!(short_message("short", 20), "short");
+    }
+
+    #[test]
+    fn byte_sizes_read_naturally() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(2048), "2.0 KB");
+        assert_eq!(format_bytes(1024 * 1024 * 3 / 2), "1.5 MB");
+        assert!(format_bytes(9_400_000).ends_with(" MB"));
+        assert_eq!(format_bytes(1024 * 1024 * 1024 * 2), "2.0 GB");
+    }
+
+    #[test]
+    fn folder_open_command_differs_per_platform() {
+        let path = Path::new("C:\\Users\\Skyray\\AppData\\Local\\opencode");
+        assert_eq!(
+            folder_open_command("windows", path),
+            ("explorer", vec![path.display().to_string()])
+        );
+        assert_eq!(
+            folder_open_command("macos", path),
+            ("open", vec![path.display().to_string()])
+        );
+        assert_eq!(
+            folder_open_command("linux", path),
+            ("xdg-open", vec![path.display().to_string()])
+        );
     }
 }
