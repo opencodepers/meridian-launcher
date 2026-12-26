@@ -66,18 +66,27 @@ jobs:
           Write-Host "Releasing $tag"
       - name: Build release binary
         run: cargo build --release --locked
-      - name: Package Windows x64 exe and zip
+      - name: Package Windows x64 exe, source zip and self-update zip
         shell: pwsh
         run: |
           $version = $env:TAG.Substring(1)
-          $exe = "opencode-launcher.exe"
-          $zip = "opencode-launcher-$version-windows-x64.zip"
-          if (Test-Path $zip) { Remove-Item $zip }
-          Compress-Archive -Path "target/release/$exe" -DestinationPath $zip -CompressionLevel Optimal
-          $zipHash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
-          $exeHash = (Get-FileHash -Algorithm SHA256 "target/release/$exe").Hash.ToLower()
-          "$zipHash  $zip" | Set-Content -Path SHA256SUMS.txt -Encoding ascii
-          "$exeHash  $exe" | Add-Content -Path SHA256SUMS.txt -Encoding ascii
+          $builtExe = "target/release/opencode-launcher.exe"
+          $exe = "opp-Launcher-$version-windows-x64.exe"
+          $sourceZip = "opp-Launcher-$version-source.zip"
+          # Kept with the old name so existing installs can self-update.
+          $compatZip = "opencode-launcher-$version-windows-x64.zip"
+          foreach ($file in @($exe, $sourceZip, $compatZip)) {
+            if (Test-Path $file) { Remove-Item $file }
+          }
+          Copy-Item -Path $builtExe -Destination $exe
+          git archive --format=zip --prefix="opp-Launcher-$version/" -o $sourceZip HEAD
+          Compress-Archive -Path $builtExe -DestinationPath $compatZip -CompressionLevel Optimal
+          $exeHash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
+          $sourceHash = (Get-FileHash -Algorithm SHA256 $sourceZip).Hash.ToLower()
+          $compatHash = (Get-FileHash -Algorithm SHA256 $compatZip).Hash.ToLower()
+          "$exeHash  $exe" | Set-Content -Path SHA256SUMS.txt -Encoding ascii
+          "$sourceHash  $sourceZip" | Add-Content -Path SHA256SUMS.txt -Encoding ascii
+          "$compatHash  $compatZip" | Add-Content -Path SHA256SUMS.txt -Encoding ascii
           Get-Content SHA256SUMS.txt
       - name: Publish GitHub Release
         shell: pwsh
@@ -86,11 +95,16 @@ jobs:
         run: |
           $tag = $env:TAG
           $version = $tag.Substring(1)
-          $exe = "opencode-launcher.exe"
-          $zip = "opencode-launcher-$version-windows-x64.zip"
-          $assets = @("target/release/$exe#Windows x64 exe", $zip)
-          $title = "opencode Launcher $version"
-          $notes = "Windows x64 build of opencode Launcher $version. Download opencode-launcher.exe and run it, or download the zip and unzip it first. SHA256SUMS.txt holds the SHA-256 of both files."
+          $exe = "opp-Launcher-$version-windows-x64.exe"
+          $sourceZip = "opp-Launcher-$version-source.zip"
+          $compatZip = "opencode-launcher-$version-windows-x64.zip"
+          $assets = @(
+            "$exe#Windows x64 standalone exe",
+            "$sourceZip#Source code (zip)",
+            "$compatZip#Windows x64 binary zip for launcher self-update"
+          )
+          $title = "opp Launcher $version"
+          $notes = "Windows x64 build of opp Launcher $version. Download opp-Launcher-$version-windows-x64.exe and run it. The source zip holds the source tree for this release. opencode-launcher-$version-windows-x64.zip is kept for the launcher self-update. SHA256SUMS.txt holds the SHA-256 of each file."
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag @assets SHA256SUMS.txt --clobber
